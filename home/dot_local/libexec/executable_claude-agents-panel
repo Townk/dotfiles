@@ -435,8 +435,46 @@ def group_of(listed, status, bridge):
     return "working" if listed.get("status") == "busy" else "idle"
 
 
+def process_table():
+    """One `ps` snapshot of every process: {pid: (ppid, args)}."""
+    _, out = run(["ps", "-A", "-o", "pid=,ppid=,args="])
+    table = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2] if len(parts) > 2 else "")
+    return table
+
+
+def process_tree(pid, table):
+    """pid and every descendant of it in table, as [(pid, args)], pid first.
+
+    A tab runs claude under claude-bg-session (or the panel's `sh -c` hold line
+    around it), so Rex's foreground process is the wrapper, not claude.
+    """
+    if not pid:
+        return []
+    children = {}
+    for child, (ppid, _) in table.items():
+        children.setdefault(ppid, []).append(child)
+    tree, todo, seen = [], [pid], set()
+    while todo:
+        cur = todo.pop(0)
+        if cur in seen:
+            continue
+        seen.add(cur)
+        tree.append((cur, table.get(cur, (None, ""))[1]))
+        todo += sorted(children.get(cur, []))
+    return tree
+
+
+def is_claude(word):
+    return os.path.basename(word) == "claude"
+
+
 def rex_map():
-    """Find every terminal pane: its tab, its foreground pid and that pid's command line."""
+    """Find every terminal pane: its tab, its foreground pid, and the pids and
+    command lines of that process and its descendants (one ps per refresh)."""
     panes = []
     listing = run_json(["rex", "ls", "--json"])
     sessions = (listing or {}).get("sessions") if isinstance(listing, dict) else listing
@@ -458,32 +496,33 @@ def rex_map():
                         "session_label": sess.get("label") or "", "tab": index,
                         "pid": fg.get("pid"), "name": fg.get("name") or "",
                     })
-    pids = [str(p["pid"]) for p in panes if p["pid"] and "claude" in p["name"]]
-    args = {}
-    if pids:
-        _, out = run(["ps", "-o", "pid=,args=", "-p", ",".join(pids)])
-        for line in out.splitlines():
-            pid, _, rest = line.strip().partition(" ")
-            args[pid] = rest.strip()
+    table = process_table() if panes else {}
     for p in panes:
-        p["args"] = args.get(str(p["pid"]), "")
+        p["tree"] = process_tree(p["pid"], table)
+        p["args"] = p["tree"][0][1] if p["tree"] else ""
         # `claude agents` shows whichever session was opened from its list, and
         # its command line does not say which. The terminal title does.
         p["title"] = ""
-        if "agents" in p["args"].split()[1:2]:
+        if any(is_claude(w[0]) and w[1:2] == ["agents"] for w in (a.split() for _, a in p["tree"]) if w):
             p["title"] = (run_json(["rex", "block", "call", "-b", p["block"], "title"]) or {}).get("title") or ""
     return panes
 
 
 def find_pane(agent, panes):
     pid, short = agent.get("pid"), agent.get("id")
+    tree = lambda p: p.get("tree") or [(p.get("pid"), p.get("args") or "")]
     for p in panes:
-        if pid and p["pid"] == pid:
+        if pid and any(tpid == pid for tpid, _ in tree(p)):
             return p
     for p in panes:
-        words = p["args"].split()
-        if "attach" in words:
-            target = " ".join(words[words.index("attach") + 1:]).strip("'\"")
+        for _, args in tree(p):
+            words = args.split()
+            if "attach" not in words:
+                continue
+            at = words.index("attach")
+            if at and not is_claude(words[at - 1]):
+                continue
+            target = " ".join(words[at + 1:]).strip("'\"")
             if target and (target == short or target == agent.get("sessionId") or target == agent.get("name")):
                 return p
     # The agents view, open on this session. Attaching from a second tab would

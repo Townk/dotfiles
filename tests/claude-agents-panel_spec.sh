@@ -156,6 +156,66 @@ print(hit(agent(name="Rex font configuration import")), hit(agent(id="0dc5c1c6")
     The output should equal "b1 b2 b3 None None"
   End
 
+  # A tab runs claude under claude-bg-session (a zsh script, or the panel's
+  # `sh -c` hold line around it), so Rex's foreground process is that wrapper
+  # and claude is a child or grandchild. One ps snapshot gives the whole tree.
+  TREE_HARNESS='blocks = {"b1": 100, "b2": 200, "b3": 300, "b4": 400}
+ps = """  100     1 zsh /Users/u/.local/libexec/claude-bg-session -n mb-validate
+  101   100 /Users/u/.local/bin/claude attach abc12345
+  102   100 zsh /Users/u/.local/libexec/claude-bg-session -n mb-validate
+  200     1 sh -c start=$(date +%s); ~/.local/libexec/claude-bg-session --attach "$1"; echo sh 82f552f0
+  201   200 zsh /Users/u/.local/libexec/claude-bg-session --attach 82f552f0
+  202   201 /Users/u/.local/bin/claude attach 82f552f0
+  300     1 -zsh
+  301   300 nvim notes.md
+  400     1 zsh /Users/u/.local/libexec/claude-bg-session -n other
+  401   400 /Users/u/.local/bin/claude agents
+"""
+calls = []
+def run_json(argv, timeout=8):
+    if argv[:2] == ["rex", "ls"]:
+        return {"sessions": [{"session_id": "S", "label": "main"}]}
+    if argv[:3] == ["rex", "session", "inspect"]:
+        return {"windows": [{"window_id": "w" + b, "layers": [{"blocks": [
+            {"block_id": b, "flavor": "com.superlogical.terminal"}]}]} for b in sorted(blocks)]}
+    if argv[-1] == "process":
+        return {"foreground": {"pid": blocks[argv[-2]], "name": "zsh"}}
+    if argv[-1] == "title":
+        return {"title": "Agents view session"}
+    return None
+def run(argv, **kw):
+    calls.append(argv[0])
+    return (0, ps) if argv[0] == "ps" else (1, "")
+panel.run_json, panel.run = run_json, run
+panes = panel.rex_map()
+agent = lambda **kw: dict({"kind": "background", "pid": 1, "id": "x", "sessionId": "s", "name": "n"}, **kw)
+hit = lambda a: (panel.find_pane(a, panes) or {}).get("block")
+'
+
+  It 'finds the tab of a session attached under a claude-bg-session child or the hold line'
+    tree() {
+      panel_py "$TREE_HARNESS"'print(hit(agent(id="abc12345")), hit(agent(id="82f552f0")), hit(agent(id="nope")), calls.count("ps"))'
+    }
+    When call tree
+    The output should equal "b1 b2 None 1"
+  End
+
+  It 'finds the tab whose descendant is the session pid, and none for an unrelated foreground'
+    bypid() {
+      panel_py "$TREE_HARNESS"'print(hit(agent(pid=202)), hit(agent(pid=101)), hit(agent(pid=999)), hit(agent(name="mb-validate", kind="interactive")))'
+    }
+    When call bypid
+    The output should equal "b2 b1 None None"
+  End
+
+  It 'reads the title of a tab whose tree runs claude agents, and only that tab'
+    titled() {
+      panel_py "$TREE_HARNESS"'print([p["title"] for p in panes], hit(agent(name="Agents view session")))'
+    }
+    When call titled
+    The output should equal "['', '', '', 'Agents view session'] b4"
+  End
+
   It 'attaches a running session through claude-bg-session --attach, holding the tab when it ends at once'
     held() {
       mkdir -p "$HOME/.local/libexec"
