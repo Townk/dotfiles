@@ -298,11 +298,11 @@ cp + 0x1A000 cp + 0xFA000 0x1A000 0xFA000 "
     It 'leaves the mode only when asked to, before the close'
       order() {
         awk '/name  = "close_guarded",/,/^}/' "$RK_LUA" |
-          grep -o -E '(if args\.leave then )?rex\.client\.queue\(("client\.mode\.exit_all"|close)\)' |
+          grep -o -E '(if args\.leave then )?rex\.client\.queue\(("client\.mode\.exit_all"|close_action\(\))\)' |
           uniq | tr '\n' '|'
       }
       When call order
-      The output should equal 'if args.leave then rex.client.queue("client.mode.exit_all")|rex.client.queue(close)|'
+      The output should equal 'if args.leave then rex.client.queue("client.mode.exit_all")|rex.client.queue(close_action())|'
     End
 
     It 'binds nothing straight to pane.close or client.tab.close'
@@ -568,6 +568,10 @@ end
 --   owns=yes|no|odd|killed|error   how `job owns-block` ends
 --   pick=close|keep                the answer to the question (left out: Esc)
 --   what=tab|pane, leave           the action's arguments
+--   panes=N [floats=K]             the focused pane's tab: N tiled panes
+--                                  (the focused one first) and K floats.
+--                                  Left out: the server gives no view.
+--   infloat                        the focused pane is one of the floats
 local init, action = arg[1], arg[2]
 local opt = {}
 for i = 3, #arg do
@@ -611,6 +615,27 @@ rex = setmetatable({
       return nil, "cancelled"
     end,
   },
+  session = {
+    view = function(q)
+      out("view", q.session_id)
+      if not opt.panes then return nil end
+      local function leaf(id) return { block_id = id } end
+      local here = opt.infloat and "block:tiled1" or "block:here"
+      local layout = leaf(here)
+      for i = 2, tonumber(opt.panes) do
+        layout = { split = { direction = "horizontal", before = layout, after = leaf("block:p" .. i) } }
+      end
+      local layers = { { kind = "tiled", layout = layout } }
+      for i = 1, tonumber(opt.floats or 0) do
+        local id = (opt.infloat and i == 1) and "block:here" or ("block:f" .. i)
+        layers[#layers + 1] = { kind = "floating", layout = leaf(id) }
+      end
+      return { windows = {
+        { window_id = "window:other", layers = { { kind = "tiled", layout = leaf("block:elsewhere") } } },
+        { window_id = "window:here", layers = layers },
+      } }
+    end,
+  },
   client = {
     queue = function(name, a)
       if a and a.session_id then out("queue", name, "session_id=" .. a.session_id) else out("queue", name) end
@@ -650,13 +675,54 @@ queue session.select session_id=session:jobs'
       It 'closes at once when no Jobs session is recorded'
         When call job_act close_guarded what=pane leave
         The output should equal 'queue client.mode.exit_all
+view session:jobs
 queue pane.close'
+      End
+
+      # Rex's pane.close does nothing on the last pane of a tab (app
+      # preview.37): "close pane" there has to close the tab, or Cmd+W on a
+      # fresh tab does nothing at all.
+      It 'closes the tab when the pane is the only one in it'
+        When call job_act close_guarded here=session:main what=pane panes=1
+        The output should equal 'view session:main
+queue client.tab.close'
+      End
+
+      It 'closes just the pane when the tab has others'
+        When call job_act close_guarded here=session:main what=pane panes=3
+        The output should equal 'view session:main
+queue pane.close'
+      End
+
+      It 'closes just the pane when a float shares the tab, or is the pane itself'
+        both() {
+          job_act close_guarded here=session:main what=pane panes=1 floats=1
+          job_act close_guarded here=session:main what=pane panes=1 floats=1 infloat
+        }
+        When call both
+        The output should equal 'view session:main
+queue pane.close
+view session:main
+queue pane.close'
+      End
+
+      It 'does not look at the tab when asked to close the tab'
+        When call job_act close_guarded here=session:main what=tab panes=1
+        The output should equal 'queue client.tab.close'
       End
 
       It 'closes a Jobs pane that follows no running job without asking'
         When call job_act close_guarded session=session:jobs owns=no what=pane
         The output should equal 'exec ~/.local/libexec/job owns-block block:here timeout=5
+view session:jobs
 queue pane.close'
+      End
+
+      It 'closes the tab of a finished job when its pane is the only one'
+        When call job_act close_guarded session=session:jobs owns=no what=pane panes=1
+        The output should equal 'exec ~/.local/libexec/job owns-block block:here timeout=5
+view session:jobs
+queue client.tab.close'
       End
 
       It 'asks before closing a running job, and closes on yes'
@@ -693,7 +759,8 @@ pick Could not check for a running job. Close anyway? [Close it, cancelling any 
         End
         It "closes when the owner says so ($1)"
           When call job_act close_guarded session=session:jobs "owns=$1" pick=close what=pane
-          The line 4 of output should equal 'queue pane.close'
+          The line 4 of output should equal 'view session:jobs'
+          The line 5 of output should equal 'queue pane.close'
         End
       End
     End

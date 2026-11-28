@@ -337,6 +337,33 @@ rex.action{
 local JOB_STATE_ROOT = {{ joinPath (env "XDG_STATE_HOME" | default (joinPath .chezmoi.homeDir ".local/state")) "jobs" | quote }}
 local JOB_CLI = HOME .. "/.local/libexec/job"
 
+-- Is <block> the only pane of its tab? Counts every pane the tab shows,
+-- tiled or floating. False when the server's view cannot say (no view, the
+-- block not in it): the caller then closes the pane, as it always did.
+local function sole_pane(session, block)
+  if not (session and block) then return false end
+  local function count(node)
+    if type(node) ~= "table" then return 0, false end
+    if node.block_id then return 1, node.block_id == block end
+    if type(node.split) ~= "table" then return 0, false end
+    local n1, f1 = count(node.split.before)
+    local n2, f2 = count(node.split.after)
+    return n1 + n2, f1 or f2
+  end
+  local view = rex.session.view({ session_id = session })
+  local windows = type(view) == "table" and view.windows or {}
+  for wi = 1, #windows do
+    local layers = windows[wi].layers or {}
+    local total, here = 0, false
+    for li = 1, #layers do
+      local n, found = count(layers[li].layout)
+      total, here = total + n, here or found
+    end
+    if here then return total == 1 end
+  end
+  return false
+end
+
 local function jobs_session()
   local f = io.open(JOB_STATE_ROOT .. "/.rex_session", "r")
   if not f then return nil end
@@ -351,6 +378,14 @@ rex.action{
   args  = { what = "string", leave = "boolean?" },
   run   = function(ctx, args)
     local close = (args.what == "tab") and "client.tab.close" or "pane.close"
+    -- Rex's pane.close does nothing on the last pane of a tab, so there
+    -- "close pane" means the tab. Decided when the close is queued, below.
+    local function close_action()
+      if close == "pane.close" and sole_pane(ctx.session_id, ctx.block_id) then
+        return "client.tab.close"
+      end
+      return close
+    end
     -- leave: bound from a mode, through km_stay, which does not leave it.
     -- Only then: outside a mode client.mode.exit_all is "not available",
     -- and a close queued behind a failed action must not depend on it.
@@ -359,7 +394,7 @@ rex.action{
     if args.leave then rex.client.queue("client.mode.exit_all") end
     local jobs = jobs_session()
     if not (jobs and ctx.block_id and ctx.session_id == jobs) then
-      rex.client.queue(close)
+      rex.client.queue(close_action())
       return
     end
     local r, err = rex.exec({ JOB_CLI, "owns-block", ctx.block_id },
@@ -368,7 +403,7 @@ rex.action{
     -- closes without a question. A check that timed out, could not start
     -- or ended any other way has not said the pane is safe to close.
     if r and not r.ok and r.code == 1 then
-      rex.client.queue(close)
+      rex.client.queue(close_action())
       return
     end
     local title, yes
@@ -388,7 +423,7 @@ rex.action{
       },
     }
     if id == "close" then
-      rex.client.queue(close)
+      rex.client.queue(close_action())
     elseif id == nil and why ~= "cancelled" then
       rex.log("warn", "close_guarded: " .. tostring(why))
     end
