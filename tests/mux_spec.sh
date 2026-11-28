@@ -61,6 +61,45 @@ Describe 'mux.zsh — mux::confirm fails closed (MED-1)'
   End
 End
 
+# mux::line (the agents panel's rename) and mux::form --json (its new-agent
+# form, which needs a pre-filled line field) through the float path, with
+# _mux::float stubbed to record what it was handed.
+Describe 'mux.zsh — mux::line and mux::form --json float'
+  Include home/dot_local/lib/mux.zsh
+
+  setup() { export TMUX=/tmp/sock,1,0 MUX_TMUX_BIN=/usr/bin/true; }
+  cleanup() { unset TMUX MUX_TMUX_BIN FLOAT_RC; }
+  BeforeEach 'setup'
+  AfterEach 'cleanup'
+
+  _mux::float() { print -r -- "float:$*"; return ${FLOAT_RC:-0}; }
+
+  It 'mux::line floats as a line widget with its value kept'
+    When call mux::line --title Rename --value abc "New name"
+    The output should include "--type line"
+    The output should include "--pane-width 54"
+    The output should include "--value abc"
+    The output should include "--title Rename"
+    The output should include "New name"
+    The status should be success
+  End
+
+  It 'mux::line passes a cancel (130) back'
+    export FLOAT_RC=130
+    When call mux::line --title Rename --value abc "New name"
+    The output should include "--type line"
+    The status should equal 130
+  End
+
+  It 'mux::form passes --json through to the widget'
+    When call mux::form --json --title "New agent" --spec /tmp/f.json
+    The output should include "--type form"
+    The output should include "--json"
+    The output should include "--spec /tmp/f.json"
+    The status should be success
+  End
+End
+
 Describe 'mux.zsh — mux:: input drop-ins (no-mux fallback)'
   Include home/dot_local/lib/mux.zsh
 
@@ -91,6 +130,12 @@ Describe 'mux.zsh — mux:: input drop-ins (no-mux fallback)'
     When call mux::confirm "Proceed?" --pane-width 40 --pane-height 7
     The output should not include "--pane-width"
     The output should include "Proceed?"
+  End
+
+  It 'mux::line delegates to input::line with its value and title'
+    When call mux::line --title Rename --value abc "New name" --pane-width 40
+    The output should equal "line:--title Rename --value abc New name"
+    The status should be success
   End
 
   It 'mux::choose forwards choices'

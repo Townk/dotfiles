@@ -166,6 +166,18 @@ mux::confirm() {
   print -rn -- "yes"; return 0
 }
 
+# mux::line [--title T] [--value V] [--placeholder P] PROMPT — one line of
+# text, pre-filled with V. Prints the value; 130 on cancel or an empty answer
+# (input::line's contract). Same float/inline shape as mux::confirm.
+mux::line() {
+  local -a reply PANE_REST; local PANE_TITLE
+  _mux::split_pane_opts "$@"
+  local -a _topt=(); [[ -n "$PANE_TITLE" ]] && _topt=(--title "$PANE_TITLE")
+  if ! _mux::widgets_float; then input::line "${_topt[@]}" "${PANE_REST[@]}"; return; fi
+  _mux::float --type line --borderless true --pane-width 54 \
+    "${reply[@]}" -- "${_topt[@]}" "${PANE_REST[@]}"
+}
+
 mux::choose() {
   # Pre-parse --multi and --other before _mux::split_pane_opts so they don't
   # corrupt PANE_TITLE (split_pane_opts puts unknown args into PANE_REST).
@@ -202,7 +214,9 @@ mux::choose() {
 
 # form: the widget owns its chrome, so the title goes to the widget (not the
 # modal) via --title. ai-playbook input / input::form treat an explicit
-# --title as authoritative over a positional.
+# --title as authoritative over a positional. Every other argument reaches
+# input::form as given — `--json` included (a JSON-array spec, troupe's form
+# command, the one that can pre-fill a line field), on the measure path too.
 mux::form() {
   local -a reply PANE_REST; local PANE_TITLE
   _mux::split_pane_opts "$@"

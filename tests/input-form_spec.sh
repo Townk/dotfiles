@@ -60,3 +60,60 @@ Describe 'input::form'
     The status should be success
   End
 End
+
+# input::form --json: the spec is a JSON array (troupe's `form` command), the
+# only form protocol that can pre-fill a line field. troupe alone speaks it.
+Describe 'input::form --json'
+  Include tests/exec_warm_helper.sh
+  BeforeAll 'spec_exec_pool_warm 2'
+  Include home/dot_local/lib/input-common.zsh
+
+  setup() {
+    TEST_TMP="$(mktemp -d)"
+    for name in troupe ai-playbook; do
+      { echo '#!/usr/bin/env zsh'
+        echo 'print -r -- "$@" >> "'"$TEST_TMP"'/bin.args"'
+        echo 'printf "%s" "${BIN_OUT:-}"'
+        echo 'exit ${BIN_RC:-0}'
+      } > "$TEST_TMP/$name"; chmod +x "$TEST_TMP/$name"
+    done
+    export AI_PLAYBOOK_INPUT_BIN="$TEST_TMP/troupe"
+    print -r -- '[{"type":"line","key":"cwd","prompt":"Folder","value":"~"}]' > "$TEST_TMP/spec.json"
+  }
+  cleanup() { rm -rf "$TEST_TMP"; unset AI_PLAYBOOK_INPUT_BIN BIN_OUT BIN_RC; }
+  BeforeEach 'setup'
+  AfterEach 'cleanup'
+
+  It 'runs troupe form --json on the spec and prints its JSON answer'
+    export BIN_OUT='{"cwd":"~/p"}'
+    When call input::form --json --title "New agent" --spec "$TEST_TMP/spec.json"
+    The output should equal '{"cwd":"~/p"}'
+    The contents of file "$TEST_TMP/bin.args" should start with "form --spec $TEST_TMP/spec.json --json --title New agent"
+    The status should be success
+  End
+
+  It 'measures through troupe form, never reading stdin'
+    export BIN_OUT=11
+    When call input::form --measure --width 64 --json --spec "$TEST_TMP/spec.json"
+    The output should equal 11
+    The contents of file "$TEST_TMP/bin.args" should start with "form --spec $TEST_TMP/spec.json"
+    The contents of file "$TEST_TMP/bin.args" should include "--measure --width 64"
+    The contents of file "$TEST_TMP/bin.args" should not include "--json"
+    The status should be success
+  End
+
+  It 'passes a cancel (130) back'
+    export BIN_RC=130
+    When call input::form --json --spec "$TEST_TMP/spec.json"
+    The output should equal ""
+    The status should equal 130
+  End
+
+  It 'refuses with 2 when the widget binary is not troupe'
+    export AI_PLAYBOOK_INPUT_BIN="$TEST_TMP/ai-playbook"
+    When call input::form --json --spec "$TEST_TMP/spec.json"
+    The error should include "troupe"
+    The status should equal 2
+    The file "$TEST_TMP/bin.args" should not be exist
+  End
+End

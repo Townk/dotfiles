@@ -185,6 +185,134 @@ print(panel.mux("no_such_function")[0] != 0)'
 True"
   End
 
+  Describe 'asking through troupe dialogs'
+    # A panel with no tty and no Rex: ask_float, and the actions an answer
+    # leads to, replaced by recorders. $HOME is compared normalised: a
+    # TMPDIR that ends in a slash gives it a double one. A dialog runs off the key loop, so each
+    # example waits for the panel's worker threads before it reads anything.
+    PANEL_HARNESS='import threading
+p = panel.Panel.__new__(panel.Panel)
+p.mode, p.start_cwd, p.message, p.message_until = "list", os.environ["HOME"], "", 0
+p.dirty, p.lock, p.expanded = threading.Event(), threading.Lock(), set()
+agent = {"key": "k1", "id": "fb9b9985", "pid": 42, "kind": "background", "name": "old name",
+         "group": "idle", "pane": None, "lost": False}
+p.agents, p.selected_key = [agent], "k1"
+asked, did = [], []
+def answer(code, out):
+    def fake(snippet, *args):
+        asked.append((snippet, args, p.mode))
+        return code, out
+    panel.ask_float = fake
+panel.rename_agent = lambda a, text: did.append(("rename", a["id"], text)) or "renamed"
+panel.kill_agent = lambda a: did.append(("kill", a["id"])) or "killed"
+panel.new_agent = lambda prompt, cwd, model=None: did.append(("new", prompt, cwd, model)) or "started"
+def settle():
+    for t in threading.enumerate():
+        if t is not threading.current_thread():
+            t.join(5)
+'
+
+    It 'offers a new agent the start folder, the five model choices and an empty prompt'
+      form() {
+        HOME=/Users/x panel_py 'fields = panel.new_agent_form("/Users/x/p")
+print([(f["type"], f["key"]) for f in fields])
+print(fields[0]["value"], fields[1]["options"], fields[2]["height"])'
+      }
+      When call form
+      The output should equal "[('line', 'cwd'), ('choose', 'model'), ('text', 'prompt')]
+~/p ['default', 'fable', 'opus', 'sonnet', 'haiku'] 6"
+    End
+
+    It 'reads the form answer: ~ expanded, default as no model, the prompt kept whole'
+      parsed() {
+        panel_py 'got, error = panel.parse_new_agent(json.dumps({"cwd": "~", "model": "default", "prompt": "a \"b\"\nc"}))
+print(got["cwd"] == os.path.abspath(os.environ["HOME"]), got["model"], repr(got["prompt"]), error)
+print(panel.new_agent_argv(got["prompt"], got["model"]))'
+      }
+      When call parsed
+      The output should equal "True None 'a \"b\"\\nc' None
+['claude', '--bg', 'a \"b\"\\nc']"
+    End
+
+    It 'refuses a folder that does not exist'
+      When call panel_py 'print(panel.parse_new_agent(json.dumps({"cwd": "/nonexistent", "model": "opus", "prompt": ""})))'
+      The output should equal "(None, 'No such folder: /nonexistent')"
+    End
+
+    It 'starts an idle agent when the prompt is blank, on the model asked for'
+      When call panel_py 'print(panel.new_agent_argv("   ", "opus"))'
+      The output should equal "['claude', '--bg', '--model', 'opus']"
+    End
+
+    It 'asks for a new agent through a form float, and starts nothing on cancel'
+      cancelled() {
+        panel_py "$PANEL_HARNESS"'answer(130, "")
+p.on_key("n"); settle()
+snippet, args, mode = asked[0]
+print(snippet.startswith("mux::form --json"), mode, p.mode, did, os.path.exists(args[0]))'
+      }
+      When call cancelled
+      The output should equal "True dialog list [] False"
+    End
+
+    It 'starts the agent the form describes'
+      started() {
+        panel_py "$PANEL_HARNESS"'answer(0, json.dumps({"cwd": "~", "model": "sonnet", "prompt": "go"}))
+p.on_key("n"); settle()
+print(did == [("new", "go", os.path.abspath(os.environ["HOME"]), "sonnet")], p.mode, p.message)'
+      }
+      When call started
+      The output should equal "True list started"
+    End
+
+    It 'renames through a line float that holds the current name'
+      renamed() {
+        panel_py "$PANEL_HARNESS"'answer(0, "new name\n")
+p.on_key("r"); settle()
+print(asked[0][0], asked[0][1], did, p.mode)'
+      }
+      When call renamed
+      The output should equal "mux::line --title \"Rename\" --value \"\$1\" \"New name\" ('old name',) [('rename', 'fb9b9985', 'new name')] list"
+    End
+
+    It 'stops only on a yes from the confirm float'
+      stopped() {
+        panel_py "$PANEL_HARNESS"'answer(1, "no")
+p.on_key("ctrl+x"); settle(); print(did)
+answer(0, "yes")
+p.on_key("ctrl+x"); settle(); print(asked[-1][0].startswith("mux::confirm"), did)'
+      }
+      When call stopped
+      The output should equal "[]
+True [('kill', 'fb9b9985')]"
+    End
+
+    It 'says so when no dialog could open, and ignores keys while one is up'
+      refused() {
+        panel_py "$PANEL_HARNESS"'answer(3, "")
+p.on_key("r"); settle(); print(p.message, did)
+p.mode = "dialog"; print(p.on_key("esc"), p.on_key("n"), asked[-1:] == asked[:1])'
+      }
+      When call refused
+      The output should equal "Could not open a dialog []
+False False True"
+    End
+
+    It 'asks with no stdin, refusing when the shim has no float'
+      floats() {
+        spec_sandbox
+        export MUX_LIB=$SANDBOX
+        printf '%s\n' '_mux::widgets_float() { [[ -n "${FLOATS:-}" ]]; }' \
+          'mux::line() { read -r x && print -rn -- read || print -rn -- "line:$*"; }' >"$MUX_LIB/mux.zsh"
+        panel_py 'print(panel.ask_float("mux::line \"$1\"", "two words"))'
+        FLOATS=1 panel_py 'print(panel.ask_float("mux::line \"$1\"", "two words"))'
+      }
+      When call floats
+      The output should equal "(3, '')
+(0, 'line:two words')"
+    End
+  End
+
   Describe 'changing the model'
     # The picker as `/model` draws it, under a conversation that talks about it.
     picker() {

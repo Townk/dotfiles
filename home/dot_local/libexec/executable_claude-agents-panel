@@ -4,7 +4,9 @@
 Lists background and interactive sessions grouped by urgency. Tab expands a
 row with live detail, Enter focuses the session's Rex tab or opens one, R
 renames, M changes the model, Ctrl+X stops, N starts a background agent. ~/.config/mux/scripts/
-rex-agents-panel opens it as a floating layer (Cmd+Shift+A).
+rex-agents-panel opens it as a floating layer (Cmd+Shift+A). N, R and Ctrl+X
+ask through troupe dialogs floated by the mux shim (mux::form, mux::line,
+mux::confirm), never drawn in the panel itself.
 
 Where the data comes from:
   * `claude agents --json` and ~/.claude/jobs/<id>/state.json: the sessions;
@@ -27,6 +29,7 @@ import select
 import signal
 import subprocess
 import sys
+import tempfile
 import termios
 import textwrap
 import threading
@@ -51,10 +54,15 @@ SELF_BLOCK = os.environ.get("REX_BLOCK", "")
 # --------------------------------------------------------------------------
 
 
-def run(argv, timeout=8, cwd=None):
-    """Run a command, return (exit code, stdout). Never raises."""
+def run(argv, timeout=8, cwd=None, stdin=None, own_session=False):
+    """Run a command, return (exit code, stdout). Never raises.
+
+    own_session starts it without a controlling terminal, so nothing it runs
+    can open /dev/tty: the panel's pane.
+    """
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd, stdin=stdin,
+                           start_new_session=own_session)
         return p.returncode, p.stdout
     except (OSError, subprocess.SubprocessError):
         return 1, ""
@@ -434,14 +442,30 @@ def collect(my_session, my_window):
 MUX_LIB = os.environ.get("MUX_LIB", os.path.join(HOME, ".local", "lib"))
 
 
-def mux(snippet, *args):
+def mux(snippet, *args, timeout=20, stdin=None, own_session=False):
     """Run a line of zsh with the mux shim loaded, the house way to move the terminal.
 
     Opening or focusing a tab with the rex CLI alone changes the session's
     active window on the server, and the app goes on showing the tab it was on
     (mux/rex.zsh, _mux_rx_show_window). The shim's functions also move the app.
     """
-    return run(["zsh", "-fc", 'source "$0/mux.zsh" || exit 1\n' + snippet, MUX_LIB, *args], timeout=20)
+    return run(["zsh", "-fc", 'source "$0/mux.zsh" || exit 1\n' + snippet, MUX_LIB, *args], timeout=timeout,
+               stdin=stdin, own_session=own_session)
+
+
+NO_FLOAT = 3  # ask_float's status when the shim has no float to ask in
+
+
+def ask_float(snippet, *args):
+    """Ask through a troupe dialog the shim floats over the panel: (exit code, answer).
+
+    Only as a float: the panel's pane is in raw mode and drawn by the panel,
+    so a dialog drawn inline there would fight it. Hence no stdin, no
+    controlling terminal (troupe would open /dev/tty, the panel's pane), and
+    NO_FLOAT when the shim has no float. The person may take their time.
+    """
+    return mux("_mux::widgets_float || exit %d\n%s" % (NO_FLOAT, snippet), *args, timeout=600,
+               stdin=subprocess.DEVNULL, own_session=True)
 
 
 def unwakeable(listed, has_transcript):
@@ -711,8 +735,42 @@ def kill_agent(agent):
     return "Nothing to stop"
 
 
-def new_agent(prompt, cwd):
-    code, _ = run(["claude", "--bg", prompt], timeout=30, cwd=cwd)
+NEW_MODELS = ("default",) + MODEL_CHOICES  # "default": no --model, the account's own
+
+
+def new_agent_form(cwd):
+    """The N dialog's fields, as troupe form's JSON spec: where, on what, to do what."""
+    return [
+        {"type": "line", "key": "cwd", "prompt": "Folder", "value": short_dir(cwd)},
+        {"type": "choose", "key": "model", "prompt": "Model", "options": list(NEW_MODELS)},
+        {"type": "text", "key": "prompt", "prompt": "Prompt (empty starts it idle)", "height": 6},
+    ]
+
+
+def parse_new_agent(out):
+    """The N dialog's JSON answer as ({cwd, model, prompt}, None), or (None, why not)."""
+    try:
+        answer = json.loads(out)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        return None, "The new-agent form gave no answer"
+    folder = str(answer.get("cwd") or "").strip() or "~"
+    cwd = os.path.abspath(os.path.expanduser(folder))
+    if not os.path.isdir(cwd):
+        return None, f"No such folder: {folder}"
+    model = answer.get("model") or "default"
+    return {"cwd": cwd, "model": None if model == "default" else model,
+            "prompt": str(answer.get("prompt") or "")}, None
+
+
+def new_agent_argv(prompt, model):
+    """claude --bg, on the model asked for; a blank prompt starts it idle."""
+    return ["claude", "--bg"] + (["--model", model] if model else []) + ([prompt] if prompt.strip() else [])
+
+
+def new_agent(prompt, cwd, model=None):
+    code, _ = run(new_agent_argv(prompt, model), timeout=30, cwd=cwd)
     return "Started a background agent" if code == 0 else "claude --bg failed"
 
 
@@ -857,13 +915,9 @@ class Panel:
         self.loaded = False
         self.selected_key = None
         self.expanded = set()
-        self.mode = "list"  # list | input | confirm | choose
+        self.mode = "list"  # list | choose | dialog (a troupe float is up)
         self.choice = 0
         self.choose_done = None
-        self.input_label = ""
-        self.input_text = ""
-        self.input_done = None
-        self.confirm_done = None
         self.message = ""
         self.message_until = 0
         self.scroll = 0
@@ -1025,13 +1079,7 @@ class Panel:
             top.append(paint([], width))
 
         # Footer: a status line, then the key hints.
-        if self.mode == "input":
-            status = paint([("link", f"{self.input_label} "), ("text", self.input_text), ("accent", "▏")], width)
-            rows = [[("󰌑", "confirm"), ("󱊷", "cancel")]]
-        elif self.mode == "confirm":
-            status = paint([("warn", self.message)], width)
-            rows = [[("Y", "yes"), ("N", "no")]]
-        elif self.mode == "choose":
+        if self.mode == "choose":
             status = paint(model_chooser(self.choice), width)
             rows = [[("← / →", "choose"), ("1-4", "pick"), ("󰌑", "set"), ("󱊷", "cancel")]]
         else:
@@ -1057,30 +1105,79 @@ class Panel:
 
     # ---- input ----
 
-    def ask(self, label, initial, done):
-        self.mode, self.input_label, self.input_text, self.input_done = "input", label, initial, done
-
     def background(self, work):
         def runner():
             self.say(work() or "")
             self.force_refresh = True
         threading.Thread(target=runner, daemon=True).start()
 
+    def dialog(self, snippet, args, answered, closed=None, answers=(0, 130)):
+        """Ask through a troupe float, off the key loop, and act on the answer.
+
+        The mode is "dialog" while the float is up: the panel keeps drawing
+        and ignores keys. answered(code, out) runs once it is down, on the
+        same thread, and returns the status line's message, for the codes in
+        answers (a cancel, 130, among them: answered says nothing for it);
+        any other code is no float, or one that failed, and the status line
+        says so. closed() runs once the float is down, whatever came of it.
+        """
+        self.mode = "dialog"
+
+        def work():
+            try:
+                code, out = ask_float(snippet, *args)
+            finally:
+                self.mode = "list"
+                self.dirty.set()
+                if closed:
+                    closed()
+            if code not in answers:
+                return "Could not open a dialog"
+            return answered(code, out)
+        self.background(work)
+
+    def ask_new(self):
+        fd, path = tempfile.mkstemp(prefix="agents-panel-new.", suffix=".json")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(new_agent_form(self.start_cwd), f)
+
+        def answered(code, out):
+            if code != 0 or not out.strip():
+                return None
+            wanted, error = parse_new_agent(out)
+            if error:
+                return error
+            self.say("Starting…", 30)
+            return new_agent(wanted["prompt"], wanted["cwd"], wanted["model"])
+        self.dialog('mux::form --json --title "New agent" --spec "$1"', (path,), answered,
+                    closed=lambda: os.remove(path))
+
+    def ask_rename(self, a):
+        def answered(code, out):
+            text = out.strip()
+            if code != 0 or not text or text == a["name"]:
+                return None
+            self.say("Renaming…", 30)
+            return rename_agent(a, text)
+        self.dialog('mux::line --title "Rename" --value "$1" "New name"', (a["name"],), answered)
+
+    def ask_stop(self, a):
+        running = a["pid"] or a["kind"] != "background"
+        question = (f"Stop “{clip(a['name'], 22)}”? It keeps its history." if running
+                    else f"Remove “{clip(a['name'], 22)}” from the list?")
+
+        def answered(code, _out):
+            if code != 0:
+                return None
+            self.say("Stopping…" if running else "Removing…", 30)
+            return kill_agent(a)
+        # mux::confirm's 1 is a "no" (and a float that could not render: it fails closed).
+        self.dialog('mux::confirm --title "Stop agent" "$1"', (question,), answered, answers=(0, 1, 130))
+
     def on_key(self, key):
         """Handle one key. Returns True when the panel should close."""
-        if self.mode == "input":
-            if key == "esc":
-                self.mode = "list"
-            elif key == "enter":
-                text, done = self.input_text.strip(), self.input_done
-                self.mode = "list"
-                if text:
-                    done(text)
-            elif key == "backspace":
-                self.input_text = self.input_text[:-1]
-            elif len(key) == 1 and key.isprintable():
-                self.input_text += key
-            return False
+        if self.mode == "dialog":
+            return False  # the float has the keys; these reached the panel's pane by mistake
 
         if self.mode == "choose":
             numbers = [str(n) for n in range(1, len(MODEL_CHOICES) + 1)]
@@ -1097,13 +1194,6 @@ class Panel:
                 self.mode = "list"
             return False
 
-        if self.mode == "confirm":
-            done = self.confirm_done
-            self.mode, self.message = "list", ""
-            if key in ("y", "Y"):
-                done()
-            return False
-
         a = self.current()
         if len(key) == 1:
             key = key.lower()
@@ -1114,7 +1204,7 @@ class Panel:
         elif key in ("up", "k"):
             self.move(-1)
         elif key == "n":
-            self.ask("New agent:", "", lambda text: self.background(lambda: new_agent(text, self.start_cwd)))
+            self.ask_new()
         elif a is None:
             return False
         elif key == "tab":
@@ -1126,8 +1216,7 @@ class Panel:
                 return True
             self.say(error)
         elif key == "r":
-            self.ask("Rename to:", a["name"], lambda text: (
-                self.say("Renaming…", 30), self.background(lambda: rename_agent(a, text))))
+            self.ask_rename(a)
         elif key == "m":
             now = (a["model"] or ("", ""))[1].split(" ")[0]
             self.choice = MODEL_CHOICES.index(now) if now in MODEL_CHOICES else 0
@@ -1135,12 +1224,7 @@ class Panel:
             self.choose_done = lambda family: (
                 self.say(f"Switching to {family}…", 40), self.background(lambda: set_model(a, family)))
         elif key == "ctrl+x":
-            self.mode = "confirm"
-            running = a["pid"] or a["kind"] != "background"
-            self.message = (f"Stop “{clip(a['name'], 22)}”? It keeps its history." if running
-                            else f"Remove “{clip(a['name'], 22)}” from the list?")
-            self.confirm_done = lambda: (self.say("Stopping…" if running else "Removing…", 30),
-                                         self.background(lambda: kill_agent(a)))
+            self.ask_stop(a)
         return False
 
 
