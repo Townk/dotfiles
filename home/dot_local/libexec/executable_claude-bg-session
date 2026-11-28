@@ -1,0 +1,196 @@
+#!/usr/bin/env zsh
+# claude-bg-session [CLAUDE ARGS…] — start (or, with --resume ID, resume) a
+# Claude Code session in the background, attach this terminal to it, and end
+# it when the attach ends.
+#
+# Why a background session: it outlives its tab. Close the tab and the session
+# keeps going; the agents panel lists it and reopens it in a new tab
+# (`claude-bg-session --resume <session id>`). The zsh `claude` function runs
+# this for plain interactive starts inside Rex.
+#
+# How the attach ends (claude 2.1.332; the spec's "As-built findings"):
+#   * /exit, Ctrl+C Ctrl+C and ← inside the attach do not end anything: they
+#     open the agent view (`claude agents`). There is no quit-vs-detach signal,
+#     so by the owner's ruling LEAVING THE SESSION FROM THE TERMINAL ENDS IT:
+#     a watcher presses the agent view's Esc for the person, the attach
+#     returns, and the session is stopped and its pane closed;
+#   * the tab closed (SIGHUP) leaves the session running: nothing is stopped;
+#   * Ctrl+Z inside the attach detaches: the attach returns 0 with no agent
+#     view, which this script cannot tell from leaving, so it ends the session
+#     too. (Ctrl+Z in the agent view would stop the job, but the watcher's Esc
+#     gets there first.)
+# When the background start fails, the same arguments run in the foreground
+# instead, with one line on stderr saying so.
+#
+# Seams: CLAUDE_BIN (default: claude on PATH), REX_BIN (default: the rex the
+# mux shim finds), CBS_PS (default: ps), MUX_LIB (the shim's directory).
+# Sourcing the file defines the cbs:: functions and runs nothing.
+
+source "${MUX_LIB:-$HOME/.local/lib}/mux-bootstrap.zsh"
+
+# A REX_BIN the caller named is the rex the shim drives too (the tab title).
+if [[ -n "${REX_BIN:-}" ]]; then
+  : "${MUX_REX_BIN:=$REX_BIN}"
+else
+  REX_BIN="$(_mux_rx_bin 2>/dev/null)" || REX_BIN=rex
+fi
+
+# The watcher's pid while an attach runs; the HUP trap stops it.
+typeset -g CBS_WATCHER=""
+
+# cbs::parse_id <bg-output> — the 8-hex id `claude --bg` names after
+# "backgrounded · ". Failing that, the id after "copy as": --resume of a
+# session that is already running starts a copy and says so ("note: session
+# <old> is already running in the background, so this started a copy as
+# <new>. `claude attach <old>` opens the original."). rc 1 when none.
+cbs::parse_id() {
+  emulate -L zsh
+  setopt extended_glob
+  local line w prev
+  for line in "${(@f)1}"; do
+    if [[ "$line" == *"backgrounded · "* ]]; then
+      w="${${line#*backgrounded · }%% *}"
+      if [[ "$w" == [0-9a-f](#c8) ]]; then
+        print -r -- "$w"
+        return 0
+      fi
+    fi
+  done
+  for line in "${(@f)1}"; do
+    [[ "$line" == *"copy as "* ]] || continue
+    prev=""
+    for w in ${=line}; do
+      w="${${w##[^[:alnum:]]#}%%[^[:alnum:]]#}"
+      if [[ "$prev" == as && "$w" == [0-9a-f](#c8) ]]; then
+        print -r -- "$w"
+        return 0
+      fi
+      prev="$w"
+    done
+  done
+  return 1
+}
+
+# cbs::agent_view_pids <root-pid> — the pids of root-pid's descendants that
+# run the agent view: `claude agents`, the binary's first argument `agents`.
+cbs::agent_view_pids() {
+  emulate -L zsh
+  "${CBS_PS:-ps}" -A -o pid=,ppid=,args= 2>/dev/null | awk -v root="$1" '
+    {
+      parent[$1] = $2
+      for (i = 3; i < NF; i++) {
+        name = $i
+        sub(/.*\//, "", name)
+        if (name == "claude" || name == "claude.exe") {
+          if ($(i + 1) == "agents") view[++n] = $1
+          break
+        }
+      }
+    }
+    END {
+      for (k = 1; k <= n; k++) {
+        q = parent[view[k]]
+        for (hops = 0; q != "" && hops < 64; hops++) {
+          if (q == root) { print view[k]; break }
+          q = parent[q]
+        }
+      }
+    }'
+}
+
+# cbs::esc_watcher <root-pid> — while root-pid lives, press Esc in our pane
+# whenever the agent view is up under it, again every 0.5 s while it stays
+# (it may not have drawn yet when the first one lands).
+cbs::esc_watcher() {
+  emulate -L zsh
+  local root="$1"
+  while kill -0 "$root" 2>/dev/null; do
+    if [[ -n "$(cbs::agent_view_pids "$root")" ]]; then
+      "$REX_BIN" send-key -b "$REX_BLOCK" escape >/dev/null 2>&1
+      _mux_sleep 0.5
+    else
+      _mux_sleep 0.2
+    fi
+  done
+}
+
+# cbs::close_pane — close OUR pane, and with it the tab when it is the tab's
+# only pane (checked live: a single-pane tab goes). By block id, not through
+# `rex do close_guarded`: that queues the close on the app client, which closes
+# whatever tab the app is SHOWING, and the attach can end while the person is
+# looking at another one (the session stopped from the agents panel).
+cbs::close_pane() {
+  "$REX_BIN" block close "$REX_BLOCK" >/dev/null 2>&1
+}
+
+# cbs::name_of <claude args…> — the -n/--name value, rc 1 when none.
+cbs::name_of() {
+  emulate -L zsh
+  while (( $# )); do
+    case "$1" in
+      -n | --name) (( $# >= 2 )) && { print -r -- "$2"; return 0 }; return 1 ;;
+      --name=*) print -r -- "${1#--name=}"; return 0 ;;
+    esac
+    shift
+  done
+  return 1
+}
+
+# cbs::title_tab <name> — label the tab our pane is in. Rex only.
+cbs::title_tab() {
+  emulate -L zsh
+  local win
+  mux::in_rex || return 0
+  win="$(_mux_rx_window_of "$REX_BLOCK" "$REX_SESSION" "$(_mux_rx_view --timeout 3s)")"
+  [[ -n "$win" ]] || return 0
+  _mux_rx_run --timeout 3s window rename -s "$REX_SESSION" "$win" \
+    "$(_mux_rx_label_arg "$1")" >/dev/null 2>&1
+}
+
+cbs::_stop_watcher() {
+  [[ -n "$CBS_WATCHER" ]] || return 0
+  kill "$CBS_WATCHER" 2>/dev/null
+  wait "$CBS_WATCHER" 2>/dev/null
+  CBS_WATCHER=""
+}
+
+# The tab went away: the session stays. Nothing is stopped or closed.
+cbs::_on_hangup() {
+  cbs::_stop_watcher
+  exit 129
+}
+
+main() {
+  emulate -L zsh
+  local claude="${CLAUDE_BIN:-$(command -v claude)}"
+  if [[ -z "$claude" ]]; then
+    print -u2 "claude-bg-session: claude not found"
+    return 127
+  fi
+
+  local out id
+  if ! out="$("$claude" --bg "$@")" || ! id="$(cbs::parse_id "$out")"; then
+    print -u2 "claude-bg-session: background start failed; running claude in the foreground"
+    exec "$claude" "$@"
+  fi
+
+  local name
+  name="$(cbs::name_of "$@")" && cbs::title_tab "$name"
+
+  trap cbs::_on_hangup HUP TERM
+  if mux::in_rex; then
+    cbs::esc_watcher $$ &
+    CBS_WATCHER=$!
+  fi
+  # A child, not exec: Ctrl+Z must stop this job as a whole, and the attach's
+  # return is what ends the session.
+  "$claude" attach "$id"
+  cbs::_stop_watcher
+  trap - HUP TERM
+
+  "$claude" stop "$id" >/dev/null
+  mux::in_rex && cbs::close_pane
+  return 0
+}
+
+[[ "$ZSH_EVAL_CONTEXT" == *:file* ]] || main "$@"
