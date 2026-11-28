@@ -156,20 +156,36 @@ print(hit(agent(name="Rex font configuration import")), hit(agent(id="0dc5c1c6")
     The output should equal "b1 b2 b3 None None"
   End
 
-  It 'holds a new tab open when its attach ends at once, so what it said can be read'
+  It 'attaches a running session through claude-bg-session --attach, holding the tab when it ends at once'
     held() {
-      spec_sandbox
-      spec_stub "$SANDBOX" claude 'echo "Could not wake $2"'
-      spec_path_prepend "$SANDBOX"
+      mkdir -p "$HOME/.local/libexec"
+      printf '%s\n' '#!/bin/sh' 'echo "Could not wake $1 $2"' >"$HOME/.local/libexec/claude-bg-session"
+      chmod +x "$HOME/.local/libexec/claude-bg-session"
       panel_py 'import subprocess
 print(subprocess.run(["sh", "-c", panel.ATTACH, "sh", "6267c13d"], input="\n", capture_output=True, text=True).stdout)'
-      spec_stub_calls "$SANDBOX" claude
     }
     When call held
-    The output should equal "Could not wake 6267c13d
+    The output should equal "Could not wake --attach 6267c13d
 
-claude attach 6267c13d ended at once. Press Enter to close this tab. 
-attach 6267c13d"
+claude-bg-session --attach 6267c13d ended at once. Press Enter to close this tab. "
+  End
+
+  It 'opens a running session with no tab in a new tab, through claude-bg-session --attach'
+    opened() {
+      spec_sandbox
+      export MUX_LIB=$SANDBOX CALLS=$SANDBOX/calls
+      printf '%s\n' 'mux::new_tab() { print -r -- "$@" >>"$CALLS"; }' >"$MUX_LIB/mux.zsh"
+      panel_py 'row = {"key": "k1", "id": "6267c13d", "pid": 42, "kind": "background", "name": "idle one",
+       "cwd": "/w/c", "pane": None, "lost": False}
+print(panel.open_refusal(row), panel.open_agent(row, "S1"))
+words = open(os.environ["CALLS"]).read().rstrip("\n").split(" -- ")
+print(words[0])
+print(words[1] == "sh -c " + panel.ATTACH + " sh 6267c13d", "claude-bg-session --attach" in panel.ATTACH)'
+    }
+    When call opened
+    The output should equal "None None
+--session S1 --name idle one --cwd /w/c
+True True"
   End
 
   It 'moves the terminal through the mux shim, loaded from MUX_LIB, with the arguments kept whole'
@@ -231,7 +247,7 @@ print(panel.new_agent_argv(got["prompt"], got["model"]))'
       }
       When call parsed
       The output should equal "True None 'a \"b\"\\nc' None
-['claude', '--bg', 'a \"b\"\\nc']"
+['claude', '--bg', '--', 'a \"b\"\\nc']"
     End
 
     It 'refuses a folder that does not exist'
@@ -242,6 +258,11 @@ print(panel.new_agent_argv(got["prompt"], got["model"]))'
     It 'starts an idle agent when the prompt is blank, on the model asked for'
       When call panel_py 'print(panel.new_agent_argv("   ", "opus"))'
       The output should equal "['claude', '--bg', '--model', 'opus']"
+    End
+
+    It 'ends the options before the prompt, so one that starts with a dash stays a prompt'
+      When call panel_py 'print(panel.new_agent_argv("-v is broken", "opus"))'
+      The output should equal "['claude', '--bg', '--model', 'opus', '--', '-v is broken']"
     End
 
     It 'asks for a new agent through a form float, and starts nothing on cancel'

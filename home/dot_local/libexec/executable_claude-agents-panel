@@ -11,9 +11,10 @@ they show here and survive closing their tab.
 
 Keys:
   * Tab expands a row with live detail;
-  * Enter focuses the session's Rex tab. On an idle session with no tab, or
-    on a RECENT one, it opens a new tab and resumes the session there through
-    ~/.local/libexec/claude-bg-session;
+  * Enter focuses the session's Rex tab. A running session with no tab is
+    attached in a new tab through ~/.local/libexec/claude-bg-session
+    (--attach), and a RECENT one is resumed in a new tab through it
+    (--resume): leaving it from the terminal ends it, as for any other;
   * N starts a background agent: a troupe form asks for folder, model and
     prompt;
   * R renames the session, with a troupe line dialog;
@@ -664,11 +665,14 @@ def open_refusal(agent):
     return None
 
 
-# What a new tab runs. An attach that cannot open the session says why and
-# exits at once, and the tab would go with it before anyone could read it: a
-# tab whose attach lasted under three seconds waits for Enter instead.
-ATTACH = ('start=$(date +%s); claude attach "$1"; [ $(( $(date +%s) - start )) -ge 3 ] || '
-          '{ printf "\\nclaude attach %s ended at once. Press Enter to close this tab. " "$1"; read -r _; }')
+# What a new tab runs: the running session attached by the script the zsh
+# `claude` uses, so leaving it there stops it and closes the tab as anywhere
+# else. An attach that cannot open the session says why and exits at once, and
+# the tab would go with it before anyone could read it: a tab whose attach
+# lasted under three seconds waits for Enter instead.
+ATTACH = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --attach "$1"; '
+          '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session --attach %s ended at once. '
+          'Press Enter to close this tab. " "$1"; read -r _; }')
 # The same for a RECENT session: woken in the background under its own id
 # (claude --bg --resume), then attached, by the script the zsh `claude` uses.
 RESUME = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --resume "$1"; '
@@ -950,8 +954,11 @@ def parse_new_agent(out):
 
 
 def new_agent_argv(prompt, model):
-    """claude --bg, on the model asked for; a blank prompt starts it idle."""
-    return ["claude", "--bg"] + (["--model", model] if model else []) + ([prompt] if prompt.strip() else [])
+    """claude --bg, on the model asked for; a blank prompt starts it idle.
+
+    `--` ends the options, so a prompt that starts with a dash stays a prompt.
+    """
+    return ["claude", "--bg"] + (["--model", model] if model else []) + (["--", prompt] if prompt.strip() else [])
 
 
 def new_agent(prompt, cwd, model=None):
