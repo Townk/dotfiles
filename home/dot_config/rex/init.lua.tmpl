@@ -433,6 +433,23 @@ rex.action{
 }
 
 ---------------------------------------------------------------------------
+-- Claude agents panel
+---------------------------------------------------------------------------
+-- Every running Claude Code session in a floating layer docked to the right
+-- of the active tab; the same key closes it. Rex only: the panel maps
+-- sessions to Rex tabs. The layer is rex-agents-panel's, the panel
+-- ~/.local/libexec/claude-agents-panel. `leave` as in close_guarded.
+rex.action{
+  name  = "agents_panel",
+  title = "Toggle the Claude Agents Panel",
+  args  = { leave = "boolean?" },
+  run   = function(ctx, args)
+    if args.leave then rex.client.queue("client.mode.exit_all") end
+    run_script(ctx, { SCRIPTS .. "/rex-agents-panel" })
+  end,
+}
+
+---------------------------------------------------------------------------
 -- Editing the scrollback
 ---------------------------------------------------------------------------
 -- The focused pane's whole scrollback in $EDITOR, in a new tab — tmux's

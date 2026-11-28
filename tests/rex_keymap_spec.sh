@@ -515,6 +515,25 @@ log warn'
     End
   End
 
+  Describe 'claude agents panel key'
+    It 'defines agents_panel'
+      When call line 'name  = "agents_panel",'
+      The output should be present
+    End
+
+    It 'binds Cmd+Shift+A to it'
+      bound() { grep -E '^rex\.bind\("cmd\+shift\+a", "agents_panel"\)$' "$RK_LUA"; }
+      When call bound
+      The lines of output should equal 1
+    End
+
+    It 'runs the toggle script for the focused pane'
+      body() { awk '/name  = "agents_panel",/,/^}/' "$RK_LUA" | grep -c -F 'run_script(ctx, { SCRIPTS .. "/rex-agents-panel" })'; }
+      When call body
+      The output should equal 1
+    End
+  End
+
   Describe 'watch tasks key'
     It 'defines jobs_show'
       When call line 'name  = "jobs_show",'

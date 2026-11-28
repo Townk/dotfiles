@@ -1,0 +1,1 @@
+{ "name": "agents-bridge", "version": "0.1.0", "description": "Writes each session's live state (current step, turn time, context use, subagents) to ~/.claude/agents-panel for the Rex agents panel" }
