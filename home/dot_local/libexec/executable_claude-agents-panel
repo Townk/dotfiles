@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """claude-agents-panel: every running Claude Code session, in a Rex side panel.
 
-Lists background and interactive sessions grouped by urgency. Tab expands a
+Lists background and interactive sessions grouped by urgency, then, under
+RECENT, the start folder's newest sessions that are not running. Tab expands a
 row with live detail, Enter focuses the session's Rex tab or opens one, R
 renames, M changes the model, Ctrl+X stops, N starts a background agent. ~/.config/mux/scripts/
 rex-agents-panel opens it as a floating layer (Cmd+Shift+A). N, R and Ctrl+X
@@ -13,7 +14,8 @@ Where the data comes from:
   * ~/.claude/agents-panel/<session id>.json: the live snapshot the
     agents-bridge mod (~/.claude/mods/agents-bridge) writes from inside each
     session: the tool call under way, the turn's time, context use, subagents;
-  * the session transcript: the last thing it said;
+  * the session transcript: the last thing it said; for RECENT, the
+    transcripts in ~/.claude/projects/<start folder>/ and their titles;
   * Rex: which pane runs which session, and that pane's program status.
 
 Pure standard library. The colours come from the system palette through the
@@ -185,11 +187,15 @@ def clip(s, width):
 # --------------------------------------------------------------------------
 
 
+def project_slug(cwd):
+    """The folder name claude keeps a working folder's transcripts under."""
+    return re.sub(r"[^A-Za-z0-9]", "-", cwd or "")
+
+
 def transcript_path(agent, job):
     if job and job.get("linkScanPath"):
         return job["linkScanPath"]
-    slug = re.sub(r"[^A-Za-z0-9]", "-", agent.get("cwd") or "")
-    return os.path.join(CLAUDE, "projects", slug, f"{agent.get('sessionId')}.jsonl")
+    return os.path.join(CLAUDE, "projects", project_slug(agent.get("cwd")), f"{agent.get('sessionId')}.jsonl")
 
 
 SWITCHED = re.compile(r"<local-command-stdout>Set model to `?([^`<]+?)`? (?:for this session only|and saved)")
@@ -252,6 +258,143 @@ def transcript_facts(path):
                     said = one_line(part["text"])
                     break
     return said, tokens, model, switch
+
+
+# A user row that is not something the person typed: what a slash command,
+# a shell escape or the harness leaves in the transcript.
+NOT_TYPED = re.compile(r"<(command-|local-command-|bash-|system-reminder|task-notification)|\[Request interrupted")
+
+
+def typed_text(row):
+    """What the person typed, if this transcript row is a message of theirs; else ""."""
+    if row.get("type") != "user" or row.get("isMeta") or row.get("isSidechain"):
+        return ""
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, list):
+        content = " ".join(p.get("text") or "" for p in content if isinstance(p, dict) and p.get("type") == "text")
+    text = one_line(content if isinstance(content, str) else "")
+    return "" if not text or NOT_TYPED.match(text) else text
+
+
+def scan_transcript(path):
+    """A whole transcript's titles: (its own title, the one claude gave it, the first thing typed).
+
+    The title rows are appended as the conversation goes, so the whole file is
+    read, MBs at times: the caller caches the answer.
+    """
+    custom, ai, first = "", "", ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if not ('"custom-title"' in line or '"ai-title"' in line or (not first and '"user"' in line)):
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                kind = row.get("type")
+                if kind == "custom-title" and row.get("customTitle"):
+                    custom = one_line(row["customTitle"])
+                elif kind == "ai-title" and row.get("aiTitle"):
+                    ai = one_line(row["aiTitle"])
+                elif not first:
+                    first = typed_text(row)
+    except OSError:
+        pass
+    return custom, ai, first
+
+
+def transcript_entry(path, cache):
+    """What the panel shows of a transcript that is not running, cached by (path, mtime).
+
+    A dict: title ("" when the person never typed anything: no conversation to
+    reopen), said, model, mtime. The cache keeps one entry per path.
+    """
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {"title": "", "said": "", "model": "", "mtime": 0}
+    entry = cache.get((path, mtime))
+    if entry is None:
+        for stale in [k for k in cache if k[0] == path]:
+            del cache[stale]
+        custom, ai, first = scan_transcript(path)
+        said, _, model, switch = transcript_facts(path)
+        entry = {"title": (custom or ai or first) if first else "", "said": said,
+                 "model": switch[0] if switch else model, "mtime": mtime}
+        cache[(path, mtime)] = entry
+    return entry
+
+
+def session_title(path, cache):
+    """A session's title: its own, else the one claude gave it, else the first thing
+    typed, one-lined. "" when nothing was ever typed."""
+    return transcript_entry(path, cache)["title"]
+
+
+SESSION_FILE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl")
+
+
+def recent_sessions(start_cwd, live_ids, listed, cache, limit=5):
+    """The start folder's newest sessions that are not running, as panel rows (group "recent").
+
+    Only top-level <session id>.jsonl transcripts count: a subagent's sit in
+    a folder of their own. listed maps a session id to its `claude agents` row,
+    for the ones it still lists: those can be removed from that list.
+    """
+    folder = os.path.join(CLAUDE, "projects", project_slug(start_cwd))
+    try:
+        names = [n for n in os.listdir(folder) if SESSION_FILE.fullmatch(n)]
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        path = os.path.join(folder, name)
+        try:
+            if os.path.isfile(path):
+                found.append((os.path.getmtime(path), name[:-6], path))
+        except OSError:
+            continue
+    rows = []
+    for _, sid, path in sorted(found, reverse=True):
+        if len(rows) >= limit:
+            break
+        if sid in live_ids:
+            continue
+        entry = transcript_entry(path, cache)
+        if not entry["title"]:
+            continue
+        facts = [("said", entry["said"])] if entry["said"] else []
+        if entry["model"]:
+            facts.append(("model", entry["model"]))
+        facts += [("folder", short_dir(start_cwd)), ("kind", "Not running; Enter reopens it in a new tab")]
+        rows.append({
+            "key": sid, "id": (listed.get(sid) or {}).get("id"), "pid": None, "kind": "recent",
+            "name": entry["title"], "cwd": start_cwd, "group": "recent", "model": model_tag(entry["model"]),
+            "pane": None, "where": "", "where_kind": "none", "age": age(entry["mtime"] * 1000),
+            "sub": f"not running · {short_dir(start_cwd)}", "facts": facts, "lost": False,
+        })
+    return rows
+
+
+def group_of(listed, status, bridge):
+    """A running session's group: "blocked" (NEEDS YOU), "working" or "idle".
+
+    Blocked only for a real request to the person: `claude agents` says it is
+    waiting (on a permission prompt, say), or Rex's program status is blocked
+    AND names what kind of request. A plain state "blocked" is also what an
+    idle session and one whose turn is over report (claude 2.1.332), so alone it
+    means nothing. The bridge snapshot names no request today, so it does not
+    count yet; it is taken so the rule has every source the panel reads.
+    """
+    status = status or {}
+    if listed.get("status") == "waiting" or listed.get("waitingFor"):
+        return "blocked"
+    if status.get("state") == "blocked" and status.get("kind"):
+        return "blocked"
+    return "working" if listed.get("status") == "busy" else "idle"
 
 
 def rex_map():
@@ -333,8 +476,16 @@ def sweep_snapshots(live_ids):
             pass
 
 
-def collect(my_session, my_window):
+def collect(my_session, my_window, start_cwd, cache):
+    """Every running session, most urgent first, then the start folder's RECENT ones.
+
+    Running means a live pid. A session `claude agents` lists without one is
+    not running: it leaves the live groups, and if it is the start folder's it
+    shows under RECENT (cache: the titles, kept across refreshes).
+    """
     raw = run_json(["claude", "agents", "--json"]) or []
+    listed = {a.get("sessionId"): a for a in raw if not a.get("pid")}
+    raw = [a for a in raw if a.get("pid")]
     panes = rex_map()
     agents = []
     for a in raw:
@@ -346,14 +497,11 @@ def collect(my_session, my_window):
             recs = [r for r in st.get("records") or [] if not r.get("id")]
             status = recs[0] if recs else None
 
-        blocked = a.get("state") == "blocked" or (status or {}).get("state") == "blocked"
-        busy = a.get("status") == "busy"
-        group = "blocked" if blocked else "working" if busy else "idle"
-
         said, tokens, model, switch = transcript_facts(transcript_path(a, job))
         bridge = read_json(os.path.join(BRIDGE_DIR, f"{a.get('sessionId')}.json")) or {}
         if bridge.get("ended"):
             bridge = {}
+        group = group_of(a, status, bridge)
         now = ""
         if bridge.get("now"):
             now = one_line(bridge["now"])
@@ -373,7 +521,7 @@ def collect(my_session, my_window):
 
         facts = []
         if group == "blocked":
-            kind = (status or {}).get("kind")
+            kind = (status or {}).get("kind") or ("permission" if "permission" in str(a.get("waitingFor")) else None)
             needs = {"permission": "Your permission", "question": "An answer from you", "auth": "A sign-in"}.get(
                 kind, "Your reply")
             facts.append(("needs", needs, "warn"))
@@ -431,7 +579,7 @@ def collect(my_session, my_window):
         })
     order = {"blocked": 0, "working": 1, "idle": 2}
     agents.sort(key=lambda x: order[x["group"]])
-    return agents
+    return agents + recent_sessions(start_cwd, {a.get("sessionId") for a in raw}, listed, cache)
 
 
 # --------------------------------------------------------------------------
@@ -481,7 +629,7 @@ def open_refusal(agent):
     """Why Enter cannot open this agent, known without trying; None when it can try."""
     if agent.get("lost"):
         return "Nothing to reopen; 󰘴 X removes it"
-    if not agent["pane"] and agent["kind"] != "background":
+    if not agent["pane"] and agent["kind"] not in ("background", "recent"):
         return "That session runs outside Rex, so there is no tab to focus"
     return None
 
@@ -491,6 +639,11 @@ def open_refusal(agent):
 # tab whose attach lasted under three seconds waits for Enter instead.
 ATTACH = ('start=$(date +%s); claude attach "$1"; [ $(( $(date +%s) - start )) -ge 3 ] || '
           '{ printf "\\nclaude attach %s ended at once. Press Enter to close this tab. " "$1"; read -r _; }')
+# The same for a RECENT session: woken in the background under its own id
+# (claude --bg --resume), then attached, by the script the zsh `claude` uses.
+RESUME = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --resume "$1"; '
+          '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session --resume %s ended at once. '
+          'Press Enter to close this tab. " "$1"; read -r _; }')
 
 
 def open_agent(agent, my_session):
@@ -505,8 +658,10 @@ def open_agent(agent, my_session):
             return "Rex could not focus that tab"
         mux('_mux_rx_show_window "$1" "$2"', pane["session"], pane["window"])
         return None
+    recent = agent["kind"] == "recent"
     code, _ = mux('mux::new_tab --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "$5"',
-                  my_session, agent["name"][:60], agent["cwd"], ATTACH, agent["id"])
+                  my_session, agent["name"][:60], agent["cwd"], RESUME if recent else ATTACH,
+                  agent["key"] if recent else agent["id"])
     return None if code == 0 else "Rex could not open a tab"
 
 
@@ -719,7 +874,7 @@ def set_model(agent, family):
 
 
 def kill_agent(agent):
-    if agent["kind"] == "background" and agent["id"] and not agent["pid"]:
+    if agent["kind"] in ("background", "recent") and agent["id"] and not agent["pid"]:
         # Not running: nothing to stop, only an entry to take off the list.
         code, _ = run(["claude", "rm", agent["id"]], timeout=20)
         return "Removed from the list" if code == 0 else "claude rm would not remove it; try it in a terminal"
@@ -849,8 +1004,8 @@ def model_chooser(chosen):
     return segs
 
 
-GLYPH = {"blocked": ("▲", "blocked"), "working": ("●", "working"), "idle": ("○", "dim")}
-GROUP_TITLE = {"blocked": "NEEDS YOU", "working": "WORKING", "idle": "IDLE"}
+GLYPH = {"blocked": ("▲", "blocked"), "working": ("●", "working"), "idle": ("○", "dim"), "recent": ("○", "dim")}
+GROUP_TITLE = {"blocked": "NEEDS YOU", "working": "WORKING", "idle": "IDLE", "recent": "RECENT"}
 NBSP = " "
 INSET = 2
 
@@ -921,6 +1076,7 @@ class Panel:
         self.message = ""
         self.message_until = 0
         self.scroll = 0
+        self.titles = {}  # (transcript path, mtime) -> what RECENT shows of it
         self.lock = threading.Lock()
         self.dirty = threading.Event()
         self.stop = False
@@ -934,7 +1090,7 @@ class Panel:
         swept = False
         while not self.stop:
             try:
-                agents = collect(self.my_session, self.my_window)
+                agents = collect(self.my_session, self.my_window, self.start_cwd, self.titles)
                 if not swept:
                     swept = True
                     sweep_snapshots({a["key"] for a in agents})
@@ -1162,7 +1318,10 @@ class Panel:
         self.dialog('mux::line --title "Rename" --value "$1" "New name"', (a["name"],), answered)
 
     def ask_stop(self, a):
-        running = a["pid"] or a["kind"] != "background"
+        if a["kind"] == "recent" and not a["id"]:
+            self.say("Only a listed session can be removed")
+            return
+        running = a["pid"] or a["kind"] not in ("background", "recent")
         question = (f"Stop “{clip(a['name'], 22)}”? It keeps its history." if running
                     else f"Remove “{clip(a['name'], 22)}” from the list?")
 
@@ -1215,6 +1374,8 @@ class Panel:
                 open_detached(a, self.my_session)
                 return True
             self.say(error)
+        elif key in ("r", "m") and a["kind"] == "recent":
+            self.say("Not running; open it first")
         elif key == "r":
             self.ask_rename(a)
         elif key == "m":
@@ -1265,7 +1426,7 @@ def main():
         return
     start_cwd = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.getcwd()
     if not sys.stdin.isatty():
-        print(json.dumps(collect("", ""), indent=2, default=str))
+        print(json.dumps(collect("", "", start_cwd, {}), indent=2, default=str))
         return
     panel = Panel(start_cwd)
     fd = sys.stdin.fileno()

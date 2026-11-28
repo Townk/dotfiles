@@ -185,12 +185,11 @@ print(panel.mux("no_such_function")[0] != 0)'
 True"
   End
 
-  Describe 'asking through troupe dialogs'
-    # A panel with no tty and no Rex: ask_float, and the actions an answer
-    # leads to, replaced by recorders. $HOME is compared normalised: a
-    # TMPDIR that ends in a slash gives it a double one. A dialog runs off the key loop, so each
-    # example waits for the panel's worker threads before it reads anything.
-    PANEL_HARNESS='import threading
+  # A panel with no tty and no Rex: ask_float, and the actions an answer
+  # leads to, replaced by recorders. $HOME is compared normalised: a
+  # TMPDIR that ends in a slash gives it a double one. A dialog runs off the key loop, so each
+  # example waits for the panel's worker threads before it reads anything.
+  PANEL_HARNESS='import threading
 p = panel.Panel.__new__(panel.Panel)
 p.mode, p.start_cwd, p.message, p.message_until = "list", os.environ["HOME"], "", 0
 p.dirty, p.lock, p.expanded = threading.Event(), threading.Lock(), set()
@@ -212,6 +211,7 @@ def settle():
             t.join(5)
 '
 
+  Describe 'asking through troupe dialogs'
     It 'offers a new agent the start folder, the five model choices and an empty prompt'
       form() {
         HOME=/Users/x panel_py 'fields = panel.new_agent_form("/Users/x/p")
@@ -310,6 +310,188 @@ False False True"
       When call floats
       The output should equal "(3, '')
 (0, 'line:two words')"
+    End
+  End
+
+  Describe 'liveness and the needs-you rule'
+    It 'files a session under NEEDS YOU only for a real request: a waiting status, or a Rex status with a kind'
+      groups() {
+        panel_py 'idle = {"state": "blocked", "status": "idle"}
+print(panel.group_of(idle, None, {}),
+      panel.group_of({"state": "blocked", "status": "waiting", "waitingFor": "permission prompt"}, None, {}),
+      panel.group_of(idle, {"state": "blocked", "kind": "permission", "msg": "approve Write: /x"}, {}),
+      panel.group_of(idle, {"state": "blocked"}, {}),
+      panel.group_of({"state": "working", "status": "busy"}, None, {}),
+      panel.group_of({"state": "done", "status": "idle"}, {"state": "done"}, {}))'
+      }
+      When call groups
+      The output should equal "idle blocked blocked idle working idle"
+    End
+  End
+
+  Describe 'recent sessions of the start folder'
+    # Transcripts under the fake HOME, in the project folder claude would use
+    # for the start folder; mtimes set by hand, newest first is what counts.
+    RECENT_HARNESS='import shutil, time
+def project(cwd):
+    d = os.path.join(panel.CLAUDE, "projects", panel.project_slug(cwd))
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d)
+    return d
+def uid(n):
+    return "%08d-0000-4000-8000-%012d" % (n, n)
+def write(d, name, rows, mtime):
+    path = os.path.join(d, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        for r in rows:
+            f.write((r if isinstance(r, str) else json.dumps(r)) + "\n")
+    os.utime(path, (mtime, mtime))
+    return path
+user = lambda text: {"type": "user", "message": {"role": "user", "content": text}}
+ai = lambda t: {"type": "ai-title", "aiTitle": t, "sessionId": "s"}
+custom = lambda t: {"type": "custom-title", "customTitle": t, "sessionId": "s"}
+reply = lambda text, model: {"type": "assistant", "message": {"model": model, "usage": {"input_tokens": 10},
+                                                              "content": [{"type": "text", "text": text}]}}
+now = time.time()
+'
+
+    It 'titles a session by its own title, else the one claude gave it, else what it was first asked'
+      titles() {
+        panel_py "$RECENT_HARNESS"'d = project("/w/titles")
+cache = {}
+caveat = {"type": "user", "isMeta": True, "message": {"content": "<local-command-caveat>x</local-command-caveat>"}}
+paths = [write(d, "a.jsonl", [user("hi"), ai("AI one"), custom("Mine"), ai("AI two")], now),
+         write(d, "b.jsonl", [user("hi"), ai("AI one"), ai("AI two")], now),
+         write(d, "c.jsonl", [caveat, user([{"type": "text", "text": "  fix the\n  build  "}]), user("second")], now),
+         write(d, "d.jsonl", [ai("Only a title"), user("<command-name>/exit</command-name>")], now)]
+print([panel.session_title(p, cache) for p in paths])
+with open(paths[1], "a") as f:
+    f.write(json.dumps(ai("AI three")) + "\n")
+os.utime(paths[1], (now, now))
+print(panel.session_title(paths[1], cache))
+os.utime(paths[1], (now + 5, now + 5))
+print(panel.session_title(paths[1], cache), len(cache))'
+      }
+      When call titles
+      The output should equal "['Mine', 'AI two', 'fix the build', '']
+AI two
+AI three 4"
+    End
+
+    It 'lists the five newest that are not running, with what they last said and on what model'
+      newest() {
+        panel_py "$RECENT_HARNESS"'d = project("/w/seven")
+for n in range(7):
+    write(d, uid(n) + ".jsonl", [user(f"task {n}"), reply(f"done {n}", "claude-opus-5-5")], now - 100 * (7 - n))
+write(d, uid(9) + ".jsonl", [ai("never talked")], now)
+rows = panel.recent_sessions("/w/seven", {uid(5)}, {uid(4): {"id": "abc12345", "sessionId": uid(4)}}, {})
+print([r["name"] for r in rows])
+r = rows[0]
+print(r["group"], r["kind"], r["key"] == uid(6), r["id"], rows[1]["id"], r["pid"], r["pane"], repr(r["where"]),
+      r["where_kind"], r["lost"], r["age"], r["model"], r["sub"])
+print(r["facts"])'
+      }
+      When call newest
+      The output should equal "['task 6', 'task 4', 'task 3', 'task 2', 'task 1']
+recent recent True None abc12345 None None '' none False 1m ('high', 'opus 5.5') not running · /w/seven
+[('said', 'done 6'), ('model', 'claude-opus-5-5'), ('folder', '/w/seven'), ('kind', 'Not running; Enter reopens it in a new tab')]"
+    End
+
+    It 'takes only top-level session transcripts, skips a broken line, and has nothing without a folder'
+      odd() {
+        panel_py "$RECENT_HARNESS"'d = project("/w/odd")
+write(d, uid(1) + ".jsonl", ["{not json", user("real one")], now - 10)
+write(d, uid(1) + "/subagents/agent-a1.jsonl", [user("a subagent")], now)
+write(d, "notes.jsonl", [user("not a session")], now)
+print([r["name"] for r in panel.recent_sessions("/w/odd", set(), {}, {})])
+print(panel.recent_sessions("/w/missing", set(), {}, {}))'
+      }
+      When call odd
+      The output should equal "['real one']
+[]"
+    End
+
+    It 'keeps only running sessions live; a listed one that is not running joins RECENT after IDLE'
+      collected() {
+        panel_py "$RECENT_HARNESS"'d = project("/w/c")
+listed = [{"id": "aaaa", "sessionId": uid(1), "pid": 42, "kind": "background", "cwd": "/w/c",
+           "state": "blocked", "status": "idle"},
+          {"id": "bbbb", "sessionId": uid(2), "kind": "background", "cwd": "/w/c", "state": "done", "status": "idle"},
+          {"id": "cccc", "sessionId": uid(3), "kind": "background", "cwd": "/elsewhere", "state": "done"}]
+panel.run_json = lambda argv, timeout=8: listed if argv[:2] == ["claude", "agents"] else None
+for n, age in ((1, 1), (2, 5), (4, 9)):
+    write(d, uid(n) + ".jsonl", [user(f"task {n}")], now - age)
+print([(a["group"], a["id"]) for a in panel.collect("", "", "/w/c", {})])'
+      }
+      When call collected
+      The output should equal "[('idle', 'aaaa'), ('recent', 'bbbb'), ('recent', None)]"
+    End
+
+    It 'reopens a recent session through claude-bg-session, holding the tab when it ends at once'
+      held() {
+        mkdir -p "$HOME/.local/libexec"
+        printf '%s\n' '#!/bin/sh' 'echo "Could not resume $2"' >"$HOME/.local/libexec/claude-bg-session"
+        chmod +x "$HOME/.local/libexec/claude-bg-session"
+        panel_py 'import subprocess
+print(subprocess.run(["sh", "-c", panel.RESUME, "sh", "6bd6b5d0"], input="\n", capture_output=True, text=True).stdout)'
+      }
+      When call held
+      The output should equal "Could not resume 6bd6b5d0
+
+claude-bg-session --resume 6bd6b5d0 ended at once. Press Enter to close this tab. "
+    End
+
+    It 'opens a recent session in a new tab in the start folder, by its session id'
+      opened() {
+        spec_sandbox
+        export MUX_LIB=$SANDBOX CALLS=$SANDBOX/calls
+        printf '%s\n' 'mux::new_tab() { print -r -- "$@" >>"$CALLS"; }' >"$MUX_LIB/mux.zsh"
+        panel_py 'row = {"key": "6bd6b5d0-uuid", "id": None, "pid": None, "kind": "recent", "name": "fix the build",
+       "cwd": "/w/c", "pane": None, "lost": False}
+print(panel.open_refusal(row), panel.open_agent(row, "S1"))
+words = open(os.environ["CALLS"]).read().rstrip("\n").split(" -- ")
+print(words[0])
+print(words[1] == "sh -c " + panel.RESUME + " sh 6bd6b5d0-uuid")'
+      }
+      When call opened
+      The output should equal "None None
+--session S1 --name fix the build --cwd /w/c
+True"
+    End
+
+    It 'answers R and M on a recent row with a word, and removes only a listed one, after a confirm'
+      keyed() {
+        panel_py "$PANEL_HARNESS"'recent = {"key": "s1", "id": None, "pid": None, "kind": "recent", "name": "fix the build",
+          "group": "recent", "pane": None, "lost": False, "model": None}
+p.agents, p.selected_key = [recent], "s1"
+answer(0, "yes")
+for k in ("r", "m", "ctrl+x"):
+    p.on_key(k); print(p.message, "|", p.mode)
+settle(); print(asked, did)
+recent["id"] = "abc12345"
+p.on_key("ctrl+x"); settle()
+print(asked[-1][0].startswith("mux::confirm"), asked[-1][1], did, p.message)'
+      }
+      When call keyed
+      The output should equal "Not running; open it first | list
+Not running; open it first | list
+Only a listed session can be removed | list
+[] []
+True ('Remove “fix the build” from the list?',) [('kill', 'abc12345')] killed"
+    End
+
+    It 'removes a listed recent session with claude rm'
+      removed() {
+        spec_sandbox
+        spec_stub "$SANDBOX" claude 'exit 0'
+        spec_path_prepend "$SANDBOX"
+        panel_py 'print(panel.kill_agent({"kind": "recent", "id": "abc12345", "pid": None}))'
+        spec_stub_calls "$SANDBOX" claude
+      }
+      When call removed
+      The output should equal "Removed from the list
+rm abc12345"
     End
   End
 
