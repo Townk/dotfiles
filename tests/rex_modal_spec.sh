@@ -164,36 +164,114 @@ pane=unset rex=unset target=block:o"
   End
 
   # --fit-rows N: troupe's resize hook, run inside the layer, asks the layer
-  # to hold exactly N rows. The tty's size comes from a file the fake rex
-  # rewrites on every resize, as the pty would be resized.
+  # to hold exactly N rows — synchronously: troupe keeps drawing the old frame
+  # until it returns. The tty's size comes from a file the fake rex rewrites on
+  # every resize, as the pty would be resized: to the next count queued in
+  # $FIT_AFTER (the last one repeats). With $FIT_LAG=K the pty lags: the next
+  # K reads of the tty still see the old size (a library wrapper serves them
+  # from a queue), as a real pty is resized 25-35 ms after the call. The
+  # window is 29 rows tall (a tiled pane filling it), so a row is 1/29.5 of
+  # it. Waits run on the journal clock.
   Describe 'fit rows'
     fit_setup() {
       cat >"$RM_TMP/rex" <<EOS
 #!/bin/sh
 printf '%s\n' "\$*" >>"$RM_TMP/rex.log"
 case "\$*" in
-  *session.view*) echo '{"windows":[{"layers":[{"kind":"floating","layer_id":"layer:1","bounds":[0.2,0.3,0.6,0.4],"blocks":[{"block_id":"block:layer"}]}]}]}' ;;
-  *session.resize_layer*) printf '%s 80\n' "\$FIT_AFTER" >"$RM_TMP/size" ;;
+  *session.view*) echo '{"active_window_id":"window:1","windows":[{"window_id":"window:1","layers":[{"kind":"tiled","layer_id":"layer:0","bounds":[0,0,1,1],"layout":{"rect":[0,0,1,1],"block_id":"block:tile"},"blocks":[{"block_id":"block:tile"}]},{"kind":"floating","layer_id":"layer:1","bounds":[0.2,0.3,0.6,0.4],"blocks":[{"block_id":"block:layer"}]}]}]}' ;;
+  *block\ call*block:tile*size*) echo '{"columns":115,"rows":29,"cell_width_px":23,"cell_height_px":58}' ;;
+  *session.resize_layer*)
+    set -- \$(cat "$RM_TMP/after"); r=\$1; [ \$# -gt 1 ] && shift; echo "\$*" >"$RM_TMP/after"
+    i=0; while [ "\$i" -lt "\${FIT_LAG:-0}" ]; do cat "$RM_TMP/size"; i=\$((i + 1)); done >"$RM_TMP/lag"
+    printf '%s 80\n' "\$r" >"$RM_TMP/size" ;;
 esac
 exit 0
 EOS
       print -r -- "10 80" >"$RM_TMP/size"
-      mkdir -p "$RM_TMP/cache/mux"
-      print -r -- "14:10x80@0.4000 0.55000" >"$RM_TMP/cache/mux/rex-snap"
+      mkdir -p "$RM_TMP/cache/mux" "$RM_TMP/lib"
+      # The tty: the lagging reads first, then the size file.
+      cat >"$RM_TMP/lib/mux-bootstrap.zsh" <<EOS
+source "$LIB/mux-bootstrap.zsh"
+mux::tty_size() {
+  local -a q
+  [[ -s "$RM_TMP/lag" ]] && q=("\${(@f)\$(<"$RM_TMP/lag")}")
+  if (( \${#q} )); then
+    print -r -- "\$q[1]"
+    if (( \${#q} > 1 )); then print -rl -- "\${(@)q[2,-1]}" >|"$RM_TMP/lag"; else : >|"$RM_TMP/lag"; fi
+  else
+    print -r -- "\$(<"$RM_TMP/size")"
+  fi
+}
+EOS
     }
     BeforeEach 'fit_setup'
+    cached() { print -r -- "14:10x80@0.4000 0.55000" >"$RM_TMP/cache/mux/rex-snap"; }
     fit() {
-      FIT_AFTER="${FIT_AFTER:-14}" XDG_CACHE_HOME="$RM_TMP/cache" MUX_REX_MODAL_SIZE_FILE="$RM_TMP/size" \
-        raw_modal "$@"
+      print -r -- "${FIT_AFTER:-14}" >"$RM_TMP/after"
+      XDG_CACHE_HOME="$RM_TMP/cache" LIB="$RM_TMP/lib" raw_modal "$@"
     }
     resizes() { grep 'session.resize_layer' "$RM_TMP/rex.log" 2>/dev/null || true; }
+    waited() { awk '$1 == "+" { t += $2 } END { print t + 0 }' "$COMMON_CLOCK_FILE"; }
 
     It 'resizes the layer, around its centre, to the cached height for N rows in one step'
-      run() { fit --fit-rows 14; print -r -- "rc=$?"; resizes; cat "$RM_TMP/size"; }
+      run() { spec_clock_set; cached; fit --fit-rows 14; print -r -- "rc=$?"; resizes; cat "$RM_TMP/size"; }
       When call run
       The output should equal 'rc=0
 --autostart=false api call -s block:layer session.resize_layer {"layer_id":"layer:1","bounds":[0.20000,0.22500,0.60000,0.55000]}
 14 80'
+    End
+
+    It 'computes the height on a cache miss: one resize, by the rows wanted times a row of the window'
+      run() { spec_clock_set; fit --fit-rows 14; print -r -- "rc=$?"; resizes; cat "$RM_TMP/size" "$RM_TMP/cache/mux/rex-snap"; }
+      When call run
+      The output should equal 'rc=0
+--autostart=false api call -s block:layer session.resize_layer {"layer_id":"layer:1","bounds":[0.20000,0.23220,0.60000,0.53559]}
+14 80
+14:10x80@0.4000 0.53559'
+    End
+
+    It 'corrects once by the rows missed when the computed height is a row short, and remembers it'
+      run() { spec_clock_set; FIT_AFTER="13 14" fit --fit-rows 14; print -r -- "rc=$?"; resizes; cat "$RM_TMP/size" "$RM_TMP/cache/mux/rex-snap"; }
+      When call run
+      The output should equal 'rc=0
+--autostart=false api call -s block:layer session.resize_layer {"layer_id":"layer:1","bounds":[0.20000,0.23220,0.60000,0.53559]}
+--autostart=false api call -s block:layer session.resize_layer {"layer_id":"layer:1","bounds":[0.20000,0.21525,0.60000,0.56949]}
+14 80
+14:10x80@0.4000 0.56949'
+    End
+
+    It 'waits for a lagging pty to take the new size, never settling on the old one'
+      # The old size, read five times running, is "stable" too: a fit that
+      # trusted it would correct a resize that had in fact landed.
+      run() { spec_clock_set; FIT_LAG=5 fit --fit-rows 14; print -r -- "rc=$?"; resizes | wc -l | tr -d ' '; wc -c <"$RM_TMP/lag" | tr -d ' '; }
+      When call run
+      The output should equal 'rc=0
+1
+0'
+    End
+
+    It 'gives up after one correction, within the time cap, remembering nothing'
+      run() {
+        spec_clock_set; FIT_AFTER=13 fit --fit-rows 14; print -r -- "rc=$?"
+        resizes | wc -l | tr -d ' '; [[ -e "$RM_TMP/cache/mux/rex-snap" ]] && print cached || print none
+        (( $(waited) <= 2500 )) && print within-cap
+      }
+      When call run
+      The output should equal 'rc=0
+2
+none
+within-cap'
+    End
+
+    It 'stops waiting at the cap even when the pty never moves'
+      run() {
+        spec_clock_set; FIT_AFTER=10 MUX_REX_MODAL_FIT_CAP=0.3 fit --fit-rows 14; print -r -- "rc=$?"
+        resizes | wc -l | tr -d ' '; waited
+      }
+      When call run
+      The output should equal 'rc=0
+1
+300'
     End
 
     It 'leaves a layer alone that already holds N rows'

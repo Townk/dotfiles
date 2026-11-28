@@ -26,10 +26,13 @@
 #   --fit-rows N      Run from INSIDE a layer this script opened (by its
 #                     target, e.g. troupe's $TROUPE_RESIZE_CMD hook): re-fit
 #                     that layer, around its centre, to hold exactly N rows,
-#                     and exit. A no-op outside Rex or without $REX_BLOCK.
+#                     in one resize, and exit once it has settled (at most
+#                     2.5 s). A no-op outside Rex or without $REX_BLOCK.
 #
 # Env overrides: MUX_REX_BIN (tests), MUX_LIB, MUX_REX_MODAL_SIZE_FILE (tests:
-# a file holding "<rows> <cols>" read in place of the tty's size).
+# a file holding "<rows> <cols>" read in place of the tty's size),
+# MUX_REX_MODAL_FIT_CAP / MUX_REX_MODAL_FIT_GRACE (seconds: --fit-rows' time
+# limit, and its wait for the layer's animation after the pty has settled).
 
 set -euo pipefail
 
@@ -79,7 +82,27 @@ if [[ -n "${MUX_REX_MODAL_SIZE_FILE:-}" ]]; then
   mux::tty_size() { local sz="$(<"$MUX_REX_MODAL_SIZE_FILE")"; [[ "$sz" == <->" "<-> ]] && print -r -- "$sz"; }
 fi
 
-# snap_to_rows [--fit N] — trim the layer to a whole number of rows.
+# The rex-snap cache: the height that holds <want> rows, per geometry — the
+# rows x columns a layer had at the height it had ("<want>:<rows>x<cols>@<h>").
+snap_cache() { print -r -- "${XDG_CACHE_HOME:-$HOME/.cache}/mux/rex-snap"; }
+snap_key() { printf '%d:%dx%d@%.4f' "$1" "$2" "$3" "$4"; }
+# snap_known KEY — the cached height for KEY, if any (a fraction in (0, 1)).
+snap_known() {
+  local v
+  v="$(awk -v k="$1" '$1 == k { v = $2 } END { print v }' "$(snap_cache)" 2>/dev/null)"
+  [[ "$v" == <->.<-> ]] && (( v > 0 && v < 1 )) && print -r -- "$v"
+  return 0
+}
+# snap_remember KEY HEIGHT — record a height that was seen to hold its rows.
+snap_remember() {
+  local cache="$(snap_cache)"
+  mkdir -p "${cache:h}" 2>/dev/null
+  { grep -v "^$1 " "$cache" 2>/dev/null | tail -n 40; printf '%s %.5f\n' "$1" "$2"; } >"$cache.$$" 2>/dev/null \
+    && mv -f "$cache.$$" "$cache" 2>/dev/null
+  return 0
+}
+
+# snap_to_rows — trim the layer to a whole number of rows.
 #
 # A layer's height is a fraction of the window, so its last row is usually a
 # partial one: a blank band under whatever the target draws, up to a row tall
@@ -94,14 +117,10 @@ fi
 # $XDG_CACHE_HOME/mux/rex-snap; a later float of the same shape applies it in
 # one step and only checks it still holds every row. Runs before the target
 # draws anything. $MUX_REX_MODAL_SNAP=0 skips it; $MUX_REX_MODAL_SNAP_LOG
-# names a file to trace it into.
-#
-# --fit N re-fits a layer already in use to N rows (its target's content grew
-# or shrank): the same search towards N, and nothing at all when the layer
-# holds exactly N already.
+# names a file to trace it into. (A layer already in use is re-fitted by
+# fit_to_rows instead, in one step: its target is on screen, and every probe
+# here would be an animation the user sees.)
 snap_to_rows() {
-  local fit=""
-  [[ "${1-}" == --fit ]] && fit="${2-}"
   [[ "${MUX_REX_MODAL_SNAP:-1}" != 0 && -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 0
   local log="${MUX_REX_MODAL_SNAP_LOG:-/dev/null}"
 
@@ -140,18 +159,14 @@ snap_to_rows() {
   # short or a row over; a box drawn for exactly N rows then loses its top
   # border, or sits above a blank line.
   local -i want=$rows
-  if [[ -n "$fit" ]]; then
-    want=$fit
-    (( want == rows )) && return 0
-  elif [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )); then
+  if [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )); then
     want=$MUX_REX_MODAL_ROWS
   fi
 
-  local cache="${XDG_CACHE_HOME:-$HOME/.cache}/mux/rex-snap"
-  local key="$(printf '%d:%dx%d@%.4f' "$want" "$rows" "$cols" "$h")"
+  local key="$(snap_key "$want" "$rows" "$cols" "$h")"
   local now="$rows" known=""
-  known="$(awk -v k="$key" '$1 == k { v = $2 } END { print v }' "$cache" 2>/dev/null)"
-  if [[ "$known" == <->.<-> ]] && (( known > 0 && known < 1 )); then
+  known="$(snap_known "$key")"
+  if [[ -n "$known" ]]; then
     now="$(set_h $known)" || return 0
     print -r -- "cached h=$known rows=$now" >>"$log"
     [[ "$now" == "$want" ]] && return 0
@@ -195,35 +210,160 @@ snap_to_rows() {
   # Settle on the smallest height known to hold every row, and remember it.
   now="$(set_h $hi)"
   print -r -- "final h=$hi rows=$now" >>"$log"
-  if [[ "$now" == "$want" ]]; then
-    mkdir -p "${cache:h}" 2>/dev/null
-    { grep -v "^$key " "$cache" 2>/dev/null | tail -n 40; printf '%s %.5f\n' "$key" "$hi"; } >"$cache.$$" 2>/dev/null \
-      && mv -f "$cache.$$" "$cache" 2>/dev/null
-  fi
+  [[ "$now" == "$want" ]] && snap_remember "$key" "$hi"
   return 0
 }
 
-# fit_lock_file — where calls of --fit-rows for this layer queue: one file per
-# layer, holding the row count asked for last.
+# fit_lock_file — the lock --fit-rows calls for this layer take turns on.
 fit_lock_file() {
   print -r -- "${TMPDIR:-/tmp}/rexmodal-fit.${REX_BLOCK//[^A-Za-z0-9_-]/_}"
 }
 
-# fit_to_rows N — --fit-rows: a hook fires on every (debounced) change of
-# the target's height, so a call can land while an earlier one is still
-# settling the layer. Calls are serialised on the layer's lock file, and the
-# last one asked wins: each writes its N there first, and once it holds the
-# lock gives way when the file names another N (a later call, queued behind
-# it, will fit to that). An empty file is a newer call mid-write: same.
+# fit_to_rows N — --fit-rows: re-fit the layer this script runs in, a dialog
+# already on screen, to hold exactly N rows. Its target (troupe's
+# $TROUPE_RESIZE_CMD) runs this SYNCHRONOUSLY when its content's height is
+# about to change and keeps drawing the old frame until it returns, so it
+# must (a) move the layer once — Rex animates every session.resize_layer,
+# and each extra step is an extra animation the user sees — and (b) return
+# only once that move has settled.
+#
+# The calls are still serialised on a per-layer flock. A synchronous hook
+# never overlaps itself, but a target that fires it in the background (troupe
+# before v0.2.6 did) would otherwise run two fits against one layer at once,
+# each reading the other's half-applied height as its starting point. The
+# "last call wins" skip that went with the async hook is gone: with the
+# caller waiting there is never a newer call queued behind this one.
 fit_to_rows() {
   [[ "$1" == <-> ]] && (( $1 > 2 )) || return 0
   [[ -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 0
   zmodload zsh/system 2>/dev/null || return 0
   local lock="$(fit_lock_file)" fd
-  print -r -- "$1" >|"$lock" 2>/dev/null || return 0
-  zsystem flock -t 10 -f fd "$lock" 2>/dev/null || return 0
-  [[ "$(<"$lock")" == "$1" ]] || return 0
-  snap_to_rows --fit "$1"
+  : >>"$lock" 2>/dev/null || return 0
+  zsystem flock -t 3 -f fd "$lock" 2>/dev/null || return 0
+  fit_layer "$1"
+}
+
+# How a fit waits, in polls of the tty $fit_poll seconds apart: all of it —
+# both resizes, their settling and the grace — within $MUX_REX_MODAL_FIT_CAP
+# seconds (2.5), counted in polls so a test's journal clock can run it.
+fit_poll=0.03
+integer fit_polls=0 fit_now=0
+
+# fit_settle BEFORE — after a resize, wait for the pty to take it and hold it;
+# leaves the rows in $fit_now.
+#
+# Measured (Rex 0.1.0-preview.37, a 0.4 -> 0.8 -> 0.2 layer, the pty sampled
+# every 10 ms from inside): the pty gets ONE SIGWINCH 25-35 ms after
+# session.resize_layer, straight to the final size; there are no in-between
+# sizes while the layer animates, so the old size read twice before that
+# signal looks "stable". Hence two steps: wait for the rows to move off
+# BEFORE (a resize that changes no row count never moves them: bounded at
+# 0.45 s), then for three equal reads in a row (60 ms).
+fit_settle() {
+  local -i before=$1 r=$1 prev=-1 same=0 moving=15
+  local size
+  while (( fit_polls-- > 0 )); do
+    size="$(mux::tty_size)" || break
+    r=${size%% *}
+    if (( moving > 0 && r == before )); then
+      (( moving-- ))
+    else
+      moving=0
+      if (( r == prev )); then
+        (( ++same >= 2 )) && break
+      else
+        same=0
+      fi
+      prev=$r
+    fi
+    _mux_sleep "$fit_poll"
+  done
+  fit_now=$r
+}
+
+# fit_layer N — the fit itself; fit_to_rows holds the lock.
+#
+# The height for N rows is computed, not searched for. The layer's height h
+# holds `rows` rows; a row is a fixed fraction f of the window, so N rows want
+# h + (N - rows) * f — the same partial-row slack the layer has now, which
+# snap_to_rows already trimmed when it opened. Rex exposes no pixel sizes
+# (`block call size` has cells and cell pixels, `session.view` fractions
+# only), so f comes from the window's height in rows — a tiled pane's rows
+# over its share, _mux_rx_window_cells — plus half a row for the window's own
+# partial last row; without one, from the layer (h over rows and a half).
+# An exact rex-snap entry for this shape wins over the estimate. When the
+# settled count is off anyway, one corrective resize by the rows missed; a
+# height that ends on N rows is remembered for the next fit of this shape.
+fit_layer() {
+  local -i want=$1
+  local log="${MUX_REX_MODAL_SNAP_LOG:-/dev/null}" size
+  size="$(mux::tty_size)" || return 0
+  local rows="${size%% *}" cols="${size##* }"
+  [[ "$rows" == <-> && "$cols" == <-> ]] && (( rows > 0 )) || return 0
+  (( rows == want )) && return 0
+
+  local view layer
+  view="$(_mux_rx_view "$REX_BLOCK")" || return 0
+  layer="$(_mux_rx_float_of "$REX_BLOCK" "$REX_BLOCK" "$view")" || return 0
+  local -a l=(${=layer})
+  (( ${#l} == 5 )) || return 0
+  local id="${l[1]}"
+  local -F x="${l[2]}" y="${l[3]}" w="${l[4]}" h="${l[5]}" f target
+
+  local cells wrows
+  cells="$(_mux_rx_window_cells "$view" 2>/dev/null)" || cells=""
+  wrows="${cells##* }"
+  if [[ "$wrows" == <-> ]] && (( wrows >= rows )); then
+    f=$(( 1.0 / (wrows + 0.5) ))
+  else
+    f=$(( h / (rows + 0.5) ))
+  fi
+
+  local key="$(snap_key "$want" "$rows" "$cols" "$h")" known
+  known="$(snap_known "$key")"
+  if [[ -n "$known" ]]; then target=$known; else target=$(( h + (want - rows) * f )); fi
+  fit_clamp
+  print -r -- "fit want=$want rows=$rows bounds=$x,$y,$w,$h f=$f${known:+ cached}" >>"$log"
+
+  fit_polls=$(( ${MUX_REX_MODAL_FIT_CAP:-2.5} / fit_poll ))
+  fit_resize "$target" || return 0
+  fit_settle "$rows"
+  print -r -- "resize h=$target rows=$fit_now" >>"$log"
+  if (( fit_now != want && fit_polls > 0 )); then
+    target=$(( target + (want - fit_now) * f ))
+    fit_clamp
+    fit_resize "$target" || return 0
+    fit_settle "$fit_now"
+    print -r -- "correct h=$target rows=$fit_now" >>"$log"
+  fi
+  (( fit_now == want )) && snap_remember "$key" "$target"
+
+  # The pty took its size as the animation STARTED; nothing reports when it
+  # ends (it is the app's, a spring). Give it a grace, within the cap, so the
+  # target's new content lands on a layer that has stopped moving.
+  local -F grace=${MUX_REX_MODAL_FIT_GRACE:-0.3} left=$(( fit_polls * fit_poll ))
+  (( grace > left )) && grace=$left
+  (( grace > 0 )) && _mux_sleep "$grace"
+  return 0
+}
+
+# fit_clamp — keep $target a height Rex accepts (a layer must fit its window).
+fit_clamp() {
+  (( target > 0.98 )) && target=0.98
+  (( target < 0.05 )) && target=0.05
+  return 0
+}
+
+# fit_resize HEIGHT — resize the layer to HEIGHT around its centre, kept
+# inside the window. Reads id/x/y/w/h from fit_layer.
+fit_resize() {
+  local -F t=$1 ny
+  ny=$(( y + (h - t) / 2 ))
+  (( ny + t > 1 )) && ny=$(( 1 - t ))
+  (( ny < 0 )) && ny=0
+  _mux_rx_run api call -s "$REX_BLOCK" session.resize_layer \
+    "$(printf '{"layer_id":"%s","bounds":[%.5f,%.5f,%.5f,%.5f]}' "$id" "$x" "$ny" "$w" "$t")" \
+    >/dev/null 2>&1
 }
 
 if [[ -n "$fit_rows" ]]; then
