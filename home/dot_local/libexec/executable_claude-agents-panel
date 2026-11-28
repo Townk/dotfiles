@@ -278,6 +278,11 @@ def rex_map():
             args[pid] = rest.strip()
     for p in panes:
         p["args"] = args.get(str(p["pid"]), "")
+        # `claude agents` shows whichever session was opened from its list, and
+        # its command line does not say which. The terminal title does.
+        p["title"] = ""
+        if "agents" in p["args"].split()[1:2]:
+            p["title"] = (run_json(["rex", "block", "call", "-b", p["block"], "title"]) or {}).get("title") or ""
     return panes
 
 
@@ -291,6 +296,12 @@ def find_pane(agent, panes):
         if "attach" in words:
             target = " ".join(words[words.index("attach") + 1:]).strip("'\"")
             if target and (target == short or target == agent.get("sessionId") or target == agent.get("name")):
+                return p
+    # The agents view, open on this session. Attaching from a second tab would
+    # take the session away from it, so this pane IS the session's tab.
+    if agent.get("kind") == "background" and agent.get("name"):
+        for p in panes:
+            if p.get("title") and p["title"].strip() == agent["name"].strip():
                 return p
     return None
 
@@ -392,7 +403,12 @@ def collect(my_session, my_window):
         facts.append(("kind", kind_text))
         facts.append(("folder", short_dir(a.get("cwd"))))
 
-        if group == "blocked":
+        # A background session that is not running is woken from its transcript.
+        # One stopped before its first reply has none: claude can only remove it.
+        lost = unwakeable(a, os.path.exists(transcript_path(a, job)))
+        if lost:
+            group, sub = "idle", "stopped, nothing to reopen"
+        elif group == "blocked":
             sub = "waiting for you"
         elif group == "working":
             sub = now or "working"
@@ -403,6 +419,7 @@ def collect(my_session, my_window):
             "name": a.get("name") or a.get("id") or "claude", "cwd": a.get("cwd") or HOME,
             "group": group, "model": model_tag(model_id), "pane": pane, "where": where, "where_kind": where_kind,
             "age": age(a.get("startedAt")), "sub": f"{sub} · {short_dir(a.get('cwd'))}", "facts": facts,
+            "lost": lost,
         })
     order = {"blocked": 0, "working": 1, "idle": 2}
     agents.sort(key=lambda x: order[x["group"]])
@@ -414,19 +431,72 @@ def collect(my_session, my_window):
 # --------------------------------------------------------------------------
 
 
+MUX_LIB = os.environ.get("MUX_LIB", os.path.join(HOME, ".local", "lib"))
+
+
+def mux(snippet, *args):
+    """Run a line of zsh with the mux shim loaded, the house way to move the terminal.
+
+    Opening or focusing a tab with the rex CLI alone changes the session's
+    active window on the server, and the app goes on showing the tab it was on
+    (mux/rex.zsh, _mux_rx_show_window). The shim's functions also move the app.
+    """
+    return run(["zsh", "-fc", 'source "$0/mux.zsh" || exit 1\n' + snippet, MUX_LIB, *args], timeout=20)
+
+
+def unwakeable(listed, has_transcript):
+    """Whether a session `claude agents` lists can no longer be opened: a
+    background one that is not running and has no transcript to wake from."""
+    return listed.get("kind") == "background" and not listed.get("pid") and not has_transcript
+
+
+LOST = "It stopped before its first reply, so there is nothing to reopen"
+
+
+def open_refusal(agent):
+    """Why Enter cannot open this agent, known without trying; None when it can try."""
+    if agent.get("lost"):
+        return "Nothing to reopen; 󰘴 X removes it"
+    if not agent["pane"] and agent["kind"] != "background":
+        return "That session runs outside Rex, so there is no tab to focus"
+    return None
+
+
+# What a new tab runs. An attach that cannot open the session says why and
+# exits at once, and the tab would go with it before anyone could read it: a
+# tab whose attach lasted under three seconds waits for Enter instead.
+ATTACH = ('start=$(date +%s); claude attach "$1"; [ $(( $(date +%s) - start )) -ge 3 ] || '
+          '{ printf "\\nclaude attach %s ended at once. Press Enter to close this tab. " "$1"; read -r _; }')
+
+
 def open_agent(agent, my_session):
     """Focus the agent's tab, or open one. Returns an error message or None."""
+    refusal = open_refusal(agent)
+    if refusal:
+        return refusal
     pane = agent["pane"]
     if pane:
-        if pane["session"] != my_session:
-            run(["rex", "do", "session.select", f"session_id={pane['session']}", f"window_id={pane['window']}"])
         code, _ = run(["rex", "focus", "-s", pane["session"], pane["block"]])
-        return None if code == 0 else "Rex could not focus that tab"
-    if agent["kind"] != "background":
-        return "That session runs outside Rex, so there is no tab to focus"
-    code, _ = run(["rex", "window", "new", agent["name"][:60], "-c", agent["cwd"], "--json",
-                   "--", "claude", "attach", agent["id"]])
+        if code != 0:
+            return "Rex could not focus that tab"
+        mux('_mux_rx_show_window "$1" "$2"', pane["session"], pane["window"])
+        return None
+    code, _ = mux('mux::new_tab --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "$5"',
+                  my_session, agent["name"][:60], agent["cwd"], ATTACH, agent["id"])
     return None if code == 0 else "Rex could not open a tab"
+
+
+def open_detached(agent, my_session):
+    """Open the agent from a process of its own, so the panel can close at once.
+
+    Opening takes a second or two (the shim, Rex, the app), and the panel's
+    pane lives as long as its process does. The worker is this script again,
+    in a session of its own so the closing pane does not take it along.
+    """
+    wanted = {k: agent.get(k) for k in ("id", "key", "pid", "kind", "name", "cwd", "pane", "lost")}
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--open", json.dumps(wanted), my_session],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
 
 
 def reach(agent, label):
@@ -625,6 +695,10 @@ def set_model(agent, family):
 
 
 def kill_agent(agent):
+    if agent["kind"] == "background" and agent["id"] and not agent["pid"]:
+        # Not running: nothing to stop, only an entry to take off the list.
+        code, _ = run(["claude", "rm", agent["id"]], timeout=20)
+        return "Removed from the list" if code == 0 else "claude rm would not remove it; try it in a terminal"
     if agent["kind"] == "background" and agent["id"]:
         code, _ = run(["claude", "stop", agent["id"]], timeout=20)
         return "Stopped; its conversation is kept" if code == 0 else "claude stop failed"
@@ -916,8 +990,13 @@ class Panel:
                         lines.append(box([label if n == 0 else ("dim", " " * 10),
                                           ("blocked" if kind == "warn" else "text", piece)]))
                 lines.append(box([]))
-                action = f"focuses {a['where']}" if a["pane"] else "opens it in a new tab"
-                lines.append(box([("key", " 󰌑"), ("link", NBSP * 2 + action)]))
+                if a.get("lost"):
+                    for piece in textwrap.wrap(LOST + ".", room + 9):
+                        lines.append(box([("blocked", " " + piece)]))
+                    lines.append(box([("key", " 󰘴 X"), ("link", NBSP * 2 + "removes it from the list")]))
+                else:
+                    action = f"focuses {a['where']}" if a["pane"] else "opens it in a new tab"
+                    lines.append(box([("key", " 󰌑"), ("link", NBSP * 2 + action)]))
                 lines.append(box([]))
                 lines.append(paint([], width))
             if sel:
@@ -1041,8 +1120,9 @@ class Panel:
         elif key == "tab":
             self.expanded ^= {a["key"]}
         elif key == "enter":
-            error = open_agent(a, self.my_session)
+            error = open_refusal(a)
             if error is None:
+                open_detached(a, self.my_session)
                 return True
             self.say(error)
         elif key == "r":
@@ -1056,8 +1136,11 @@ class Panel:
                 self.say(f"Switching to {family}…", 40), self.background(lambda: set_model(a, family)))
         elif key == "ctrl+x":
             self.mode = "confirm"
-            self.message = f"Stop “{clip(a['name'], 22)}”? It keeps its history."
-            self.confirm_done = lambda: (self.say("Stopping…", 30), self.background(lambda: kill_agent(a)))
+            running = a["pid"] or a["kind"] != "background"
+            self.message = (f"Stop “{clip(a['name'], 22)}”? It keeps its history." if running
+                            else f"Remove “{clip(a['name'], 22)}” from the list?")
+            self.confirm_done = lambda: (self.say("Stopping…" if running else "Removing…", 30),
+                                         self.background(lambda: kill_agent(a)))
         return False
 
 
@@ -1090,6 +1173,12 @@ def split_keys(data):
 
 
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--open":
+        # The worker open_detached starts. The panel is gone: an error goes to the desktop.
+        error = open_agent(json.loads(sys.argv[2]), sys.argv[3])
+        if error:
+            run([os.path.join(HOME, ".local", "bin", "notify"), f"Agents panel: {error}"])
+        return
     start_cwd = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.getcwd()
     if not sys.stdin.isatty():
         print(json.dumps(collect("", ""), indent=2, default=str))

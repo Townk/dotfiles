@@ -126,6 +126,65 @@ print(panel.pill(None))'
     The output should equal "['left', 'right', 'left', 'right']"
   End
 
+  It 'takes a background session for lost when it is not running and has no transcript'
+    lost() {
+      panel_py 'bg = {"kind": "background", "id": "6267c13d"}
+print(panel.unwakeable(bg, False), panel.unwakeable(bg, True), panel.unwakeable(dict(bg, pid=42), False),
+      panel.unwakeable({"kind": "interactive"}, False))'
+    }
+    When call lost
+    The output should equal "True False False False"
+  End
+
+  It 'does not open a tab for a lost session, and says what to do with it'
+    refused() { panel_py 'print(panel.open_agent({"lost": True, "pane": None, "kind": "background", "id": "x"}, ""))'; }
+    When call refused
+    The output should equal "Nothing to reopen; 󰘴 X removes it"
+  End
+
+  It 'takes the agents view for the tab of the session its title names'
+    found() {
+      panel_py 'panes = [{"block": "b1", "pid": 7, "args": "claude agents", "title": "Rex font configuration import"},
+         {"block": "b2", "pid": 8, "args": "claude attach 0dc5c1c6", "title": ""},
+         {"block": "b3", "pid": 9, "args": "claude", "title": ""}]
+agent = lambda **kw: dict({"kind": "background", "pid": 1, "id": "x", "sessionId": "s", "name": "n"}, **kw)
+hit = lambda a: (panel.find_pane(a, panes) or {}).get("block")
+print(hit(agent(name="Rex font configuration import")), hit(agent(id="0dc5c1c6")), hit(agent(pid=9)),
+      hit(agent(name="Another session")), hit(agent(kind="interactive", name="Rex font configuration import")))'
+    }
+    When call found
+    The output should equal "b1 b2 b3 None None"
+  End
+
+  It 'holds a new tab open when its attach ends at once, so what it said can be read'
+    held() {
+      spec_sandbox
+      spec_stub "$SANDBOX" claude 'echo "Could not wake $2"'
+      spec_path_prepend "$SANDBOX"
+      panel_py 'import subprocess
+print(subprocess.run(["sh", "-c", panel.ATTACH, "sh", "6267c13d"], input="\n", capture_output=True, text=True).stdout)'
+      spec_stub_calls "$SANDBOX" claude
+    }
+    When call held
+    The output should equal "Could not wake 6267c13d
+
+claude attach 6267c13d ended at once. Press Enter to close this tab. 
+attach 6267c13d"
+  End
+
+  It 'moves the terminal through the mux shim, loaded from MUX_LIB, with the arguments kept whole'
+    shim() {
+      spec_sandbox
+      export MUX_LIB=$SANDBOX
+      printf '%s\n' 'mux::new_tab() { print -r -- "new_tab:" "${(@q-)@}"; }' >"$MUX_LIB/mux.zsh"
+      panel_py 'print(panel.mux("mux::new_tab --name \"$1\" --cwd \"$2\" -- claude attach \"$3\"", "two words", "/a dir", "fb9b9985"))
+print(panel.mux("no_such_function")[0] != 0)'
+    }
+    When call shim
+    The output should equal "(0, \"new_tab: --name 'two words' --cwd '/a dir' -- claude attach fb9b9985\\n\")
+True"
+  End
+
   Describe 'changing the model'
     # The picker as `/model` draws it, under a conversation that talks about it.
     picker() {
