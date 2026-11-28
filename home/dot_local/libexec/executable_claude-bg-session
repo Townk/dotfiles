@@ -14,11 +14,12 @@
 #     so by the owner's ruling LEAVING THE SESSION FROM THE TERMINAL ENDS IT:
 #     a watcher presses the agent view's Esc for the person, the attach
 #     returns, and the session is stopped and its pane closed;
-#   * the tab closed (SIGHUP) leaves the session running: nothing is stopped;
-#   * Ctrl+Z inside the attach detaches: the attach returns 0 with no agent
-#     view, which this script cannot tell from leaving, so it ends the session
-#     too. (Ctrl+Z in the agent view would stop the job, but the watcher's Esc
-#     gets there first.)
+#   * Ctrl+Z inside the attach detaches: the attach returns 0 WITHOUT the agent
+#     view ever appearing. That is the difference, so the session keeps running
+#     and the pane stays, back at the shell. The same holds for an attach that
+#     ends because the session was stopped elsewhere. Only an attach during
+#     which the watcher saw the agent view ends the session;
+#   * the tab closed (SIGHUP) leaves the session running: nothing is stopped.
 # When the background start fails, the same arguments run in the foreground
 # instead, with one line on stderr saying so.
 #
@@ -35,8 +36,10 @@ else
   REX_BIN="$(_mux_rx_bin 2>/dev/null)" || REX_BIN=rex
 fi
 
-# The watcher's pid while an attach runs; the HUP trap stops it.
-typeset -g CBS_WATCHER=""
+# The watcher's pid while an attach runs; the HUP trap stops it. And the
+# file it writes to when it sees the agent view: the watcher is a subshell, so
+# that fact reaches main through the file, read after the watcher is gone.
+typeset -g CBS_WATCHER="" CBS_SEEN_FILE=""
 
 # cbs::parse_id <bg-output> — the 8-hex id `claude --bg` names after
 # "backgrounded · ". Failing that, the id after "copy as": --resume of a
@@ -100,12 +103,14 @@ cbs::agent_view_pids() {
 
 # cbs::esc_watcher <root-pid> — while root-pid lives, press Esc in our pane
 # whenever the agent view is up under it, again every 0.5 s while it stays
-# (it may not have drawn yet when the first one lands).
+# (it may not have drawn yet when the first one lands). Each sighting is
+# recorded in $CBS_SEEN_FILE, when set, BEFORE the Esc that ends the attach.
 cbs::esc_watcher() {
   emulate -L zsh
   local root="$1"
   while kill -0 "$root" 2>/dev/null; do
     if [[ -n "$(cbs::agent_view_pids "$root")" ]]; then
+      [[ -z "$CBS_SEEN_FILE" ]] || print seen >>"$CBS_SEEN_FILE"
       "$REX_BIN" send-key -b "$REX_BLOCK" escape >/dev/null 2>&1
       _mux_sleep 0.5
     else
@@ -157,6 +162,7 @@ cbs::_stop_watcher() {
 # The tab went away: the session stays. Nothing is stopped or closed.
 cbs::_on_hangup() {
   cbs::_stop_watcher
+  [[ -z "$CBS_SEEN_FILE" ]] || rm -f -- "$CBS_SEEN_FILE"
   exit 129
 }
 
@@ -177,16 +183,25 @@ main() {
   local name
   name="$(cbs::name_of "$@")" && cbs::title_tab "$name"
 
+  CBS_SEEN_FILE="$(mktemp "${TMPDIR:-/tmp}/claude-bg-session.XXXXXX")" || CBS_SEEN_FILE=""
   trap cbs::_on_hangup HUP TERM
   if mux::in_rex; then
     cbs::esc_watcher $$ &
     CBS_WATCHER=$!
   fi
-  # A child, not exec: Ctrl+Z must stop this job as a whole, and the attach's
-  # return is what ends the session.
+  # A child, not exec: how the attach returned decides what happens next.
   "$claude" attach "$id"
   cbs::_stop_watcher
   trap - HUP TERM
+
+  local seen=0
+  if [[ -n "$CBS_SEEN_FILE" ]]; then
+    [[ -s "$CBS_SEEN_FILE" ]] && seen=1
+    rm -f -- "$CBS_SEEN_FILE"
+    CBS_SEEN_FILE=""
+  fi
+  # No agent view during this attach: a detach (Ctrl+Z), not a leave.
+  (( seen )) || return 0
 
   "$claude" stop "$id" >/dev/null
   mux::in_rex && cbs::close_pane

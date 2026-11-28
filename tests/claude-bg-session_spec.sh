@@ -15,26 +15,38 @@ Describe 'claude-bg-session'
     S=$SANDBOX
     export S LOG="$SANDBOX/calls.log" CBS
     : >"$LOG"
-    # claude: --bg prints what 2.1.332 prints; attach can send its parent a
-    # SIGHUP, as a closed tab does.
+    # claude: --bg prints what 2.1.332 prints. attach can send its parent a
+    # SIGHUP, as a closed tab does, or (STUB_ATTACH=agents) sit in the agent
+    # view until the watcher's Esc arrives through $S/esc.fifo, as /exit does.
     {
       printf '%s\n' '#!/bin/sh' 'printf "claude %s\n" "$*" >>"$LOG"' 'case "$1" in'
       printf '%s\n' '  --bg) [ "${STUB_BG_RC:-0}" = 0 ] || exit "$STUB_BG_RC"'
       printf '%s\n' '        printf "Starting background service…\nbackgrounded · 6ae11e7b (idle — send a prompt to start)\n"; exit 0 ;;'
-      printf '%s\n' '  attach) [ "${STUB_ATTACH:-}" != hup ] || kill -HUP "$PPID"; exit "${STUB_ATTACH_RC:-0}" ;;'
+      printf '%s\n' '  attach) [ "${STUB_ATTACH:-}" != hup ] || kill -HUP "$PPID"'
+      printf '%s\n' '          [ "${STUB_ATTACH:-}" != agents ] || read -r _ <"$S/esc.fifo"; exit "${STUB_ATTACH_RC:-0}" ;;'
       printf '%s\n' 'esac' 'exit "${STUB_FG_RC:-0}"'
     } >"$S/claude"
     # rex: logs every call; serves $S/view.json to `api call … session.view`.
+    # The first Esc closes the agent view: it marks esc.done and lets a
+    # STUB_ATTACH=agents attach return.
     {
       printf '%s\n' '#!/bin/sh' 'printf "rex %s\n" "$*" >>"$LOG"'
       printf '%s\n' 'case "$*" in *session.view*) [ ! -f "$S/view.json" ] || cat "$S/view.json" ;; esac'
+      printf '%s\n' 'case "$*" in "send-key "*escape) [ -e "$S/esc.done" ] || { : >"$S/esc.done"; [ ! -p "$S/esc.fifo" ] || echo esc >"$S/esc.fifo"; } ;; esac'
     } >"$S/rex"
-    # ps: no processes unless an example writes its own.
-    printf '%s\n' '#!/bin/sh' 'exit 0' >"$S/ps"
+    # ps: no processes, unless STUB_AGENTS=1: then the real table plus an agent
+    # view under the caller (so under the script) until the first Esc.
+    {
+      printf '%s\n' '#!/bin/sh' '[ "${STUB_AGENTS:-}" = 1 ] || exit 0'
+      printf '%s\n' '/bin/ps -A -o pid=,ppid=,args=' '[ -e "$S/esc.done" ] || echo "99999 $PPID /x/claude agents"'
+    } >"$S/ps"
     chmod +x "$S/claude" "$S/rex" "$S/ps"
     export CLAUDE_BIN="$S/claude" REX_BIN="$S/rex" CBS_PS="$S/ps"
     export MUX_LIB="$SHELLSPEC_PROJECT_ROOT/home/dot_local/lib" REX_BLOCK=blk-1
-    unset REX_SESSION TMUX MUX_BACKEND MUX_REX_BIN STUB_BG_RC STUB_ATTACH STUB_ATTACH_RC STUB_FG_RC
+    unset REX_SESSION TMUX MUX_BACKEND MUX_REX_BIN STUB_BG_RC STUB_ATTACH STUB_ATTACH_RC STUB_FG_RC STUB_AGENTS
+    # The script's "agent view seen" marker lands here; examples check it goes.
+    mkdir -p "$S/tmp"
+    export TMPDIR="$S/tmp"
     spec_clock_set 1000
   }
   BeforeEach setup
@@ -64,12 +76,22 @@ backgrounded · 6ae11e7b (idle — send a prompt to start)
 
   Describe 'main'
     It 'starts in the background, attaches, then stops the session and closes the pane'
-      run_main() { zsh -f "$CBS" -n foo; calls; }
+      mkfifo "$S/esc.fifo"
+      export STUB_ATTACH=agents STUB_AGENTS=1
+      run_main() { zsh -f "$CBS" -n foo; calls; command ls -A "$S/tmp"; }
       When call run_main
       The output should equal "claude --bg -n foo
 claude attach 6ae11e7b
+rex send-key -b blk-1 escape
 claude stop 6ae11e7b
 rex block close blk-1"
+    End
+
+    It 'leaves the session running when the attach ends without the agent view (Ctrl+Z)'
+      run_main() { zsh -f "$CBS" -n foo; calls; command ls -A "$S/tmp"; }
+      When call run_main
+      The output should equal "claude --bg -n foo
+claude attach 6ae11e7b"
     End
 
     It 'names the tab after -n through the mux shim'
