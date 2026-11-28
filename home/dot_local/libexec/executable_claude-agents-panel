@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
 """claude-agents-panel: every running Claude Code session, in a Rex side panel.
 
-Lists background and interactive sessions grouped by urgency, then, under
-RECENT, the start folder's newest sessions that are not running. Tab expands a
-row with live detail, Enter focuses the session's Rex tab or opens one, R
-renames, M changes the model, Ctrl+X stops, N starts a background agent. ~/.config/mux/scripts/
-rex-agents-panel opens it as a floating layer (Cmd+Shift+A). N, R and Ctrl+X
-ask through troupe dialogs floated by the mux shim (mux::form, mux::line,
-mux::confirm), never drawn in the panel itself.
+Lists background and interactive sessions grouped by urgency: NEEDS YOU,
+WORKING, IDLE. Under RECENT it lists the last 5 sessions of the start folder
+that are not running. Scripted `claude -p` sessions are left out. Sessions
+started with the zsh `claude` function in Rex are background sessions, so
+they show here and survive closing their tab.
+~/.config/mux/scripts/rex-agents-panel opens the panel as a floating layer
+(Cmd+Shift+A).
+
+Keys:
+  * Tab expands a row with live detail;
+  * Enter focuses the session's Rex tab. On an idle session with no tab, or
+    on a RECENT one, it opens a new tab and resumes the session there through
+    ~/.local/libexec/claude-bg-session;
+  * N starts a background agent: a troupe form asks for folder, model and
+    prompt;
+  * R renames the session, with a troupe line dialog;
+  * M opens the model chooser;
+  * Ctrl+X stops the session, after a troupe confirm.
+The dialogs are floated by the mux shim (mux::form, mux::line, mux::confirm),
+never drawn in the panel itself.
 
 Where the data comes from:
   * `claude agents --json` and ~/.claude/jobs/<id>/state.json: the sessions;
