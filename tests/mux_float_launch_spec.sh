@@ -370,7 +370,7 @@ STUB
     spec_clock_set 1000
   }
   cleanup() {
-    unset MUX_REX_BIN STUB_ARGV_LOG STUB_REQ STUB_LIFE STUB_EV STUB_MODE STUB_ANSWER STUB_LAYER_LIFE TMPDIR REX_SESSION REX_BLOCK STUB_INSPECT_RC _MUX_RX_AWAIT_MISSES
+    unset MUX_REX_BIN STUB_ARGV_LOG STUB_REQ STUB_LIFE STUB_EV STUB_MODE STUB_ANSWER STUB_LAYER_LIFE TMPDIR REX_SESSION REX_BLOCK STUB_INSPECT_RC _MUX_RX_AWAIT_MISSES MUX_REX_MODAL
   }
   BeforeEach 'setup'
   AfterEach 'cleanup'
@@ -507,6 +507,31 @@ STUB
     When call shape
     The output should equal "1
 Quit"
+  End
+
+  # troupe re-runs $TROUPE_RESIZE_CMD (with %h the widget's new height) when
+  # its content grows or shrinks; the layer's rex-modal re-fits to it. Set in
+  # the layer's own environment, %h literal, the path absolute and quoted.
+  It '_mux_rx_float hands the widget a resize hook that re-fits its layer'
+    export MUX_REX_MODAL="/opt/my mux/rex-modal"
+    hook() {
+      _mux_rx_float --type confirm --title Quit -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(startswith("TROUPE_RESIZE_CMD="))) | .[]' "$STUB_REQ"
+      jq -r '.layout.block.options.command | (index("env") | tostring) + " " + (index("/opt/my mux/rex-modal") | tostring)' "$STUB_REQ"
+    }
+    When call hook
+    The line 1 of output should equal "TROUPE_RESIZE_CMD='/opt/my mux/rex-modal' --fit-rows %h"
+    The line 2 of output should equal "0 3"
+  End
+
+  # A picker is fzf, sized to the pane: it never asks to be re-fitted.
+  It '_mux_rx_pick_float hands its picker no resize hook'
+    hook() {
+      print -r -- 'a  A' | _mux_rx_pick_float 70% 60% Pick --output field:1 >/dev/null
+      grep -c TROUPE_RESIZE_CMD "$STUB_REQ" || true
+    }
+    When call hook
+    The output should equal "0"
   End
 
   It '_mux_rx_float asks inline, leaking nothing, when the layer cannot be created'

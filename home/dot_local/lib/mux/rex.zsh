@@ -428,6 +428,10 @@ _mux_rx_popup() {
 #               (a key action runs from the server's). Empty: the server's.
 #   --env N=V   a variable for the target; repeatable.
 # $MUX_REX_MODAL replaces rex-modal's path (tests).
+_mux_rx_modal_path() {
+  print -r -- "${MUX_REX_MODAL:-$HOME/.config/mux/scripts/rex-modal}"
+}
+
 _mux_rx_modal_layer() {
   local cwd="$PWD"
   local -a vars=()
@@ -441,7 +445,7 @@ _mux_rx_modal_layer() {
   local w="$1" h="$2" title="$3"
   shift 3
   [[ "${1-}" == "--" ]] && shift
-  local modal="${MUX_REX_MODAL:-$HOME/.config/mux/scripts/rex-modal}"
+  local modal="$(_mux_rx_modal_path)"
   # A height in cells is a promise to the target: it drew, or will draw, for
   # exactly that many rows. rex-modal makes the layer keep it (a fraction of
   # the window can land a row either side).
@@ -719,7 +723,15 @@ _mux_rx_float() {
   # widget's own. The title still labels the layer.
   local -a modal_args=(--no-chrome --capture "$fifo")
 
-  block="$(_mux_rx_modal_layer "$pane_w" "$_measured_h" "$title" -- \
+  # The widget's height can change while it is open (a form revealing a
+  # field, a list filtering down): troupe runs $TROUPE_RESIZE_CMD with the
+  # new full-frame height for %h, and rex-modal re-fits its layer to it. The
+  # path is single-quoted for troupe's `sh -c`; %h stays literal for troupe.
+  # Not for the pickers: fzf is not troupe, and is sized to the pane anyway.
+  # Not on tmux either: resizing a popup there corrupted window geometry.
+  local fit="${(qq)$(_mux_rx_modal_path)} --fit-rows %h"
+
+  block="$(_mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" "$pane_w" "$_measured_h" "$title" -- \
     "${modal_args[@]}" -- "$widget" --type "$type" -- "${wargs[@]}")"
   if [[ -z "$block" ]]; then
     # No layer: ask inline, as outside a multiplexer, and return ITS status.

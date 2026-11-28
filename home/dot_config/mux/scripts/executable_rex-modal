@@ -7,6 +7,7 @@
 # Usage:
 #   rex-modal [--origin BLOCK_ID] --title TEXT [--inject | --capture FILE]
 #             [--no-chrome] -- CMD [ARGS...]
+#   rex-modal --fit-rows N
 #
 #   --origin BLOCK_ID The block the result is typed into. Unlike a tmux popup,
 #                     a layer is a pane of its own with its own $REX_BLOCK, so
@@ -22,8 +23,13 @@
 #                     unblocks on every exit path including ESC/cancel.
 #   -- CMD ...        Target command; stdout is the payload, /dev/tty stays
 #                     with the target's interactive UI.
+#   --fit-rows N      Run from INSIDE a layer this script opened (by its
+#                     target, e.g. troupe's $TROUPE_RESIZE_CMD hook): re-fit
+#                     that layer, around its centre, to hold exactly N rows,
+#                     and exit. A no-op outside Rex or without $REX_BLOCK.
 #
-# Env overrides: MUX_REX_BIN (tests), MUX_LIB.
+# Env overrides: MUX_REX_BIN (tests), MUX_LIB, MUX_REX_MODAL_SIZE_FILE (tests:
+# a file holding "<rows> <cols>" read in place of the tty's size).
 
 set -euo pipefail
 
@@ -32,6 +38,7 @@ inject=0
 capture=""
 no_chrome=0
 origin=""
+fit_rows=""
 cmd=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -43,6 +50,8 @@ while [[ $# -gt 0 ]]; do
     --no-chrome) no_chrome=1; shift ;;
     --capture) capture="${2-}"; shift 2 ;;
     --capture=*) capture="${1#*=}"; shift ;;
+    --fit-rows) fit_rows="${2-}"; shift 2 ;;
+    --fit-rows=*) fit_rows="${1#*=}"; shift ;;
     --) shift; cmd=("$@"); break ;;
     *)
       echo "rex-modal: unknown option: $1" >&2
@@ -51,7 +60,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ ${#cmd[@]} -gt 0 ]] || {
+[[ -n "$fit_rows" || ${#cmd[@]} -gt 0 ]] || {
   echo "rex-modal: no target command (expected '-- CMD ...')" >&2
   exit 2
 }
@@ -66,9 +75,11 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 unset TMUX TMUX_PANE ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID
 source "${MUX_LIB:-$HOME/.local/lib}/mux-bootstrap.zsh"
 rex_bin="$(_mux_rx_bin 2>/dev/null)" || rex_bin=""
+if [[ -n "${MUX_REX_MODAL_SIZE_FILE:-}" ]]; then
+  mux::tty_size() { local sz="$(<"$MUX_REX_MODAL_SIZE_FILE")"; [[ "$sz" == <->" "<-> ]] && print -r -- "$sz"; }
+fi
 
-
-# snap_to_rows — trim the layer to a whole number of rows.
+# snap_to_rows [--fit N] — trim the layer to a whole number of rows.
 #
 # A layer's height is a fraction of the window, so its last row is usually a
 # partial one: a blank band under whatever the target draws, up to a row tall
@@ -84,7 +95,13 @@ rex_bin="$(_mux_rx_bin 2>/dev/null)" || rex_bin=""
 # one step and only checks it still holds every row. Runs before the target
 # draws anything. $MUX_REX_MODAL_SNAP=0 skips it; $MUX_REX_MODAL_SNAP_LOG
 # names a file to trace it into.
+#
+# --fit N re-fits a layer already in use to N rows (its target's content grew
+# or shrank): the same search towards N, and nothing at all when the layer
+# holds exactly N already.
 snap_to_rows() {
+  local fit=""
+  [[ "${1-}" == --fit ]] && fit="${2-}"
   [[ "${MUX_REX_MODAL_SNAP:-1}" != 0 && -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 0
   local log="${MUX_REX_MODAL_SNAP_LOG:-/dev/null}"
 
@@ -123,7 +140,12 @@ snap_to_rows() {
   # short or a row over; a box drawn for exactly N rows then loses its top
   # border, or sits above a blank line.
   local -i want=$rows
-  [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )) && want=$MUX_REX_MODAL_ROWS
+  if [[ -n "$fit" ]]; then
+    want=$fit
+    (( want == rows )) && return 0
+  elif [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )); then
+    want=$MUX_REX_MODAL_ROWS
+  fi
 
   local cache="${XDG_CACHE_HOME:-$HOME/.cache}/mux/rex-snap"
   local key="$(printf '%d:%dx%d@%.4f' "$want" "$rows" "$cols" "$h")"
@@ -180,6 +202,35 @@ snap_to_rows() {
   fi
   return 0
 }
+
+# fit_lock_file — where calls of --fit-rows for this layer queue: one file per
+# layer, holding the row count asked for last.
+fit_lock_file() {
+  print -r -- "${TMPDIR:-/tmp}/rexmodal-fit.${REX_BLOCK//[^A-Za-z0-9_-]/_}"
+}
+
+# fit_to_rows N — --fit-rows: a hook fires on every (debounced) change of
+# the target's height, so a call can land while an earlier one is still
+# settling the layer. Calls are serialised on the layer's lock file, and the
+# last one asked wins: each writes its N there first, and once it holds the
+# lock gives way when the file names another N (a later call, queued behind
+# it, will fit to that). An empty file is a newer call mid-write: same.
+fit_to_rows() {
+  [[ "$1" == <-> ]] && (( $1 > 2 )) || return 0
+  [[ -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 0
+  zmodload zsh/system 2>/dev/null || return 0
+  local lock="$(fit_lock_file)" fd
+  print -r -- "$1" >|"$lock" 2>/dev/null || return 0
+  zsystem flock -t 10 -f fd "$lock" 2>/dev/null || return 0
+  [[ "$(<"$lock")" == "$1" ]] || return 0
+  snap_to_rows --fit "$1"
+}
+
+if [[ -n "$fit_rows" ]]; then
+  fit_to_rows "$fit_rows" || true
+  exit 0
+fi
+
 # Best effort: under `set -e` nothing in here may end the modal.
 snap_to_rows || true
 
@@ -223,7 +274,8 @@ if [[ -n "$capture" ]]; then
     printf '%s' "$result" > "$capture"
     exec {probe}>&-
   }
-  trap 'answer; rm -f -- "$tmp"' EXIT
+  # The layer ends with this script: so does its --fit-rows queue.
+  trap 'answer; rm -f -- "$tmp" "$(fit_lock_file)"' EXIT
   "${cmd[@]}" >"$tmp" || true
   result=$(cat "$tmp")
   result="${result%$'\n'}"

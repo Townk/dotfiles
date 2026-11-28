@@ -163,6 +163,62 @@ pane=unset rex=unset target=block:o"
     End
   End
 
+  # --fit-rows N: troupe's resize hook, run inside the layer, asks the layer
+  # to hold exactly N rows. The tty's size comes from a file the fake rex
+  # rewrites on every resize, as the pty would be resized.
+  Describe 'fit rows'
+    fit_setup() {
+      cat >"$RM_TMP/rex" <<EOS
+#!/bin/sh
+printf '%s\n' "\$*" >>"$RM_TMP/rex.log"
+case "\$*" in
+  *session.view*) echo '{"windows":[{"layers":[{"kind":"floating","layer_id":"layer:1","bounds":[0.2,0.3,0.6,0.4],"blocks":[{"block_id":"block:layer"}]}]}]}' ;;
+  *session.resize_layer*) printf '%s 80\n' "\$FIT_AFTER" >"$RM_TMP/size" ;;
+esac
+exit 0
+EOS
+      print -r -- "10 80" >"$RM_TMP/size"
+      mkdir -p "$RM_TMP/cache/mux"
+      print -r -- "14:10x80@0.4000 0.55000" >"$RM_TMP/cache/mux/rex-snap"
+    }
+    BeforeEach 'fit_setup'
+    fit() {
+      FIT_AFTER="${FIT_AFTER:-14}" XDG_CACHE_HOME="$RM_TMP/cache" MUX_REX_MODAL_SIZE_FILE="$RM_TMP/size" \
+        raw_modal "$@"
+    }
+    resizes() { grep 'session.resize_layer' "$RM_TMP/rex.log" 2>/dev/null || true; }
+
+    It 'resizes the layer, around its centre, to the cached height for N rows in one step'
+      run() { fit --fit-rows 14; print -r -- "rc=$?"; resizes; cat "$RM_TMP/size"; }
+      When call run
+      The output should equal 'rc=0
+--autostart=false api call -s block:layer session.resize_layer {"layer_id":"layer:1","bounds":[0.20000,0.22500,0.60000,0.55000]}
+14 80'
+    End
+
+    It 'leaves a layer alone that already holds N rows'
+      run() { fit --fit-rows 10; print -r -- "rc=$?"; resizes; }
+      When call run
+      The output should equal "rc=0"
+    End
+
+    It 'is a no-op outside a Rex layer'
+      run() {
+        env -u REX_BLOCK -u REX_SESSION MUX_REX_BIN="$RM_TMP/rex" MUX_LIB="$LIB" TMPDIR="$RM_TMP" \
+          MUX_REX_MODAL_SIZE_FILE="$RM_TMP/size" zsh -f "$MODAL" --fit-rows 14
+        print -r -- "rc=$?"; sent
+      }
+      When call run
+      The output should equal "rc=0"
+    End
+
+    It 'ignores a row count that is not one'
+      run() { fit --fit-rows x; print -r -- "rc=$?"; sent; }
+      When call run
+      The output should equal "rc=0"
+    End
+  End
+
   Describe 'usage'
     It 'refuses to run without a target command'
       run() { modal --title x; print -r -- "rc=$?"; cat "$RM_TMP/err"; }
