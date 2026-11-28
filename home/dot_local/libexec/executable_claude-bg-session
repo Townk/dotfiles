@@ -2,11 +2,14 @@
 # claude-bg-session [CLAUDE ARGS…] — start (or, with --resume ID, resume) a
 # Claude Code session in the background, attach this terminal to it, and end
 # it when the attach ends.
+# claude-bg-session --attach ID — the same for a session already running in
+# the background: no start, only the attach and what follows it.
 #
 # Why a background session: it outlives its tab. Close the tab and the session
 # keeps going; the agents panel lists it and reopens it in a new tab
-# (`claude-bg-session --resume <session id>`). The zsh `claude` function runs
-# this for plain interactive starts inside Rex.
+# (`claude-bg-session --attach <id>` while it runs, `--resume <session id>`
+# once it stopped). The zsh `claude` function runs this for plain interactive
+# starts inside Rex.
 #
 # How the attach ends (claude 2.1.332; the spec's "As-built findings"):
 #   * /exit, Ctrl+C Ctrl+C and ← inside the attach do not end anything: they
@@ -16,15 +19,19 @@
 #     returns, and the session is stopped and its pane closed;
 #   * Ctrl+Z inside the attach detaches: the attach returns 0 WITHOUT the agent
 #     view ever appearing. That is the difference, so the session keeps running
-#     and the pane stays, back at the shell. The same holds for an attach that
-#     ends because the session was stopped elsewhere. Only an attach during
-#     which the watcher saw the agent view ends the session;
+#     and the pane stays, back at the shell, with one line on stderr saying how
+#     to reopen it. The same holds for an attach that ends because the session
+#     was stopped elsewhere. Only an attach during which the watcher saw the
+#     agent view ends the session; any other returns what the attach returned;
 #   * the tab closed (SIGHUP) leaves the session running: nothing is stopped.
-# When the background start fails, the same arguments run in the foreground
-# instead, with one line on stderr saying so.
+# When `claude --bg` fails, the same arguments run in the foreground instead,
+# with one line on stderr saying so. When it succeeds but names no id we can
+# read, the session is running somewhere: nothing more is started, and stderr
+# says where to find it (rc 1).
 #
 # Seams: CLAUDE_BIN (default: claude on PATH), REX_BIN (default: the rex the
-# mux shim finds), CBS_PS (default: ps), MUX_LIB (the shim's directory).
+# mux shim finds), CBS_PGREP (default: pgrep), CBS_PS (default: ps), MUX_LIB
+# (the shim's directory).
 # Sourcing the file defines the cbs:: functions and runs nothing.
 
 source "${MUX_LIB:-$HOME/.local/lib}/mux-bootstrap.zsh"
@@ -74,37 +81,51 @@ cbs::parse_id() {
   return 1
 }
 
+# cbs::descendants <root-pid> — root-pid's descendants in $reply, found level
+# by level with one `pgrep -P` each: a handful of short processes, not a scan
+# of the whole process table. The calling process and its children are left
+# out: in the watcher that is the watcher itself and its own pgrep and ps.
+cbs::descendants() {
+  emulate -L zsh
+  zmodload -F zsh/system p:sysparams 2>/dev/null
+  local self="${sysparams[pid]:-}"
+  local -a level=("$1") kids
+  local -i hops
+  reply=()
+  for (( hops = 0; hops < 64 && $#level; hops++ )); do
+    kids=(${(f)"$("${CBS_PGREP:-pgrep}" -P "${(j:,:)level}" 2>/dev/null)"})
+    [[ -z "$self" ]] || kids=(${kids:#$self})
+    reply+=($kids)
+    level=($kids)
+  done
+}
+
 # cbs::agent_view_pids <root-pid> — the pids of root-pid's descendants that
 # run the agent view: `claude agents`, the binary's first argument `agents`.
 cbs::agent_view_pids() {
   emulate -L zsh
-  "${CBS_PS:-ps}" -A -o pid=,ppid=,args= 2>/dev/null | awk -v root="$1" '
-    {
-      parent[$1] = $2
-      for (i = 3; i < NF; i++) {
-        name = $i
-        sub(/.*\//, "", name)
-        if (name == "claude" || name == "claude.exe") {
-          if ($(i + 1) == "agents") view[++n] = $1
-          break
-        }
-      }
-    }
-    END {
-      for (k = 1; k <= n; k++) {
-        q = parent[view[k]]
-        for (hops = 0; q != "" && hops < 64; hops++) {
-          if (q == root) { print view[k]; break }
-          q = parent[q]
-        }
-      }
-    }'
+  local -a reply words
+  cbs::descendants "$1"
+  (( $#reply )) || return 0
+  local line w
+  local -i i
+  for line in ${(f)"$("${CBS_PS:-ps}" -o pid=,args= -p "${(j:,:)reply}" 2>/dev/null)"}; do
+    words=(${=line})
+    for (( i = 2; i < $#words; i++ )); do
+      w="${words[i]:t}"
+      if [[ "$w" == claude || "$w" == claude.exe ]]; then
+        [[ "${words[i + 1]}" != agents ]] || print -r -- "${words[1]}"
+        break
+      fi
+    done
+  done
 }
 
-# cbs::esc_watcher <root-pid> — while root-pid lives, press Esc in our pane
-# whenever the agent view is up under it, again every 0.5 s while it stays
-# (it may not have drawn yet when the first one lands). Each sighting is
-# recorded in $CBS_SEEN_FILE, when set, BEFORE the Esc that ends the attach.
+# cbs::esc_watcher <root-pid> — while root-pid lives, look for the agent view
+# under it every 0.5 s, and while it is up press Esc in our pane, again every
+# 0.2 s while it stays (it may not have drawn yet when the first one lands).
+# Each sighting is recorded in $CBS_SEEN_FILE, when set, BEFORE the Esc that
+# ends the attach.
 cbs::esc_watcher() {
   emulate -L zsh
   local root="$1"
@@ -112,9 +133,9 @@ cbs::esc_watcher() {
     if [[ -n "$(cbs::agent_view_pids "$root")" ]]; then
       [[ -z "$CBS_SEEN_FILE" ]] || print seen >>"$CBS_SEEN_FILE"
       "$REX_BIN" send-key -b "$REX_BLOCK" escape >/dev/null 2>&1
-      _mux_sleep 0.5
-    else
       _mux_sleep 0.2
+    else
+      _mux_sleep 0.5
     fi
   done
 }
@@ -174,14 +195,28 @@ main() {
     return 127
   fi
 
-  local out id
-  if ! out="$("$claude" --bg "$@")" || ! id="$(cbs::parse_id "$out")"; then
-    print -u2 "claude-bg-session: background start failed; running claude in the foreground"
-    exec "$claude" "$@"
+  local out id name
+  if [[ "$1" == --attach ]]; then
+    if (( $# != 2 )) || [[ -z "$2" ]]; then
+      print -u2 "usage: claude-bg-session --attach ID"
+      return 2
+    fi
+    id="$2"
+  else
+    # stdout is captured below: without this line the tab sits blank.
+    print -u2 "claude-bg-session: starting claude in the background…"
+    if ! out="$("$claude" --bg "$@")"; then
+      print -u2 "claude-bg-session: background start failed; running claude in the foreground"
+      exec "$claude" "$@"
+    fi
+    # It started, so a second claude in the foreground would be one too many.
+    if ! id="$(cbs::parse_id "$out")"; then
+      [[ -z "$out" ]] || print -ru2 -- "$out"
+      print -u2 "claude-bg-session: started in the background; find it with \`claude agents\`"
+      return 1
+    fi
+    name="$(cbs::name_of "$@")" && cbs::title_tab "$name"
   fi
-
-  local name
-  name="$(cbs::name_of "$@")" && cbs::title_tab "$name"
 
   CBS_SEEN_FILE="$(mktemp "${TMPDIR:-/tmp}/claude-bg-session.XXXXXX")" || CBS_SEEN_FILE=""
   trap cbs::_on_hangup HUP TERM
@@ -191,6 +226,7 @@ main() {
   fi
   # A child, not exec: how the attach returned decides what happens next.
   "$claude" attach "$id"
+  local -i rc=$?
   cbs::_stop_watcher
   trap - HUP TERM
 
@@ -200,8 +236,12 @@ main() {
     rm -f -- "$CBS_SEEN_FILE"
     CBS_SEEN_FILE=""
   fi
-  # No agent view during this attach: a detach (Ctrl+Z), not a leave.
-  (( seen )) || return 0
+  # No agent view during this attach: a detach (Ctrl+Z), not a leave. An
+  # attach that failed has said why itself.
+  if (( ! seen )); then
+    (( rc )) || print -u2 "claude-bg-session: detached; \`claude attach $id\` reopens it (or the agents panel)"
+    return rc
+  fi
 
   "$claude" stop "$id" >/dev/null
   mux::in_rex && cbs::close_pane
