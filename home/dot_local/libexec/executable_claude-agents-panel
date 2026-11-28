@@ -1,0 +1,1218 @@
+#!/usr/bin/env python3
+"""claude-agents-panel: every running Claude Code session, in a Rex side panel.
+
+Lists background and interactive sessions grouped by urgency. Tab expands a
+row with live detail, Enter focuses the session's Rex tab or opens one, R
+renames, M changes the model, Ctrl+X stops, N starts a background agent. ~/.config/mux/scripts/
+rex-agents-panel opens it as a floating layer (Cmd+Shift+A).
+
+Where the data comes from:
+  * `claude agents --json` and ~/.claude/jobs/<id>/state.json: the sessions;
+  * ~/.claude/agents-panel/<session id>.json: the live snapshot the
+    agents-bridge mod (~/.claude/mods/agents-bridge) writes from inside each
+    session: the tool call under way, the turn's time, context use, subagents;
+  * the session transcript: the last thing it said;
+  * Rex: which pane runs which session, and that pane's program status.
+
+Pure standard library. The colours come from the system palette through the
+shared theme_palette module; the title block and the key hints follow the
+dialog standard in theme-common.zsh and pick-common.zsh.
+"""
+
+from datetime import datetime
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import termios
+import textwrap
+import threading
+import time
+import tty
+import unicodedata
+
+# No __pycache__ beside the deployed palette module: ~/.local/lib is
+# chezmoi-managed (the same rule the file viewers follow).
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.environ.get("THEME_PYLIB_DIR", os.path.expanduser("~/.local/lib")))
+from theme_palette import load_palette, palette_json_path  # noqa: E402
+
+HOME = os.path.expanduser("~")
+CLAUDE = os.path.join(HOME, ".claude")
+BRIDGE_DIR = os.path.join(CLAUDE, "agents-panel")
+REFRESH_SECONDS = 2.0
+SELF_BLOCK = os.environ.get("REX_BLOCK", "")
+
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+
+
+def run(argv, timeout=8, cwd=None):
+    """Run a command, return (exit code, stdout). Never raises."""
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+        return p.returncode, p.stdout
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def run_json(argv, timeout=8):
+    code, out = run(argv, timeout)
+    if code != 0 or not out.strip():
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def tail_lines(path, max_bytes=256_000):
+    """The last complete lines of a file, newest last."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - max_bytes))
+            data = f.read()
+    except OSError:
+        return []
+    lines = data.split(b"\n")
+    if size > max_bytes:
+        lines = lines[1:]  # the first one is cut
+    return [ln.decode("utf-8", "replace") for ln in lines if ln.strip()]
+
+
+def short_dir(path):
+    if not path:
+        return ""
+    return "~" + path[len(HOME):] if path.startswith(HOME) else path
+
+
+def age(ms):
+    if not ms:
+        return ""
+    s = max(0, time.time() - ms / 1000)
+    if s < 90:
+        return f"{int(s)}s"
+    if s < 5400:
+        return f"{int(s / 60)}m"
+    if s < 129600:
+        return f"{int(s / 3600)}h"
+    return f"{int(s / 86400)}d"
+
+
+def span(seconds):
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m {seconds % 60:02d}s"
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m"
+
+
+def one_line(text, limit=400):
+    return " ".join((text or "").split())[:limit]
+
+
+# Model families from most to least capable. The tier picks the pill's colour.
+MODEL_TIERS = {"mythos": "top", "fable": "top", "opus": "high", "sonnet": "mid", "haiku": "light"}
+
+
+def model_tag(model):
+    """A model id as (tier, short label): "claude-fable-5-2" gives ("top", "fable 5.2").
+
+    Handles the dated and the older spellings too ("claude-3-5-sonnet-20241022",
+    "claude-sonnet-4-5[1m]"). An id with no known family keeps its own name, cut short.
+    """
+    text = re.sub(r"\[.*?\]", "", (model or "").lower()).strip()
+    if not text:
+        return None
+    family = next((f for f in MODEL_TIERS if f in text), None)
+    if family is None:
+        return ("other", text.removeprefix("claude-")[:12])
+    version = ".".join(n for n in re.findall(r"\d+", text) if len(n) <= 2)
+    return (MODEL_TIERS[family], f"{family} {version}".strip())
+
+
+def char_width(ch):
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def text_width(s):
+    return sum(char_width(c) for c in s)
+
+
+def clip(s, width):
+    """Cut s to at most width cells, with an ellipsis when cut."""
+    if width <= 0:
+        return ""
+    if text_width(s) <= width:
+        return s
+    out, used = [], 0
+    for c in s:
+        w = char_width(c)
+        if used + w > width - 1:
+            break
+        out.append(c)
+        used += w
+    return "".join(out) + "…"
+
+
+# --------------------------------------------------------------------------
+# Collecting: Claude sessions, their live detail, and where they are in Rex
+# --------------------------------------------------------------------------
+
+
+def transcript_path(agent, job):
+    if job and job.get("linkScanPath"):
+        return job["linkScanPath"]
+    slug = re.sub(r"[^A-Za-z0-9]", "-", agent.get("cwd") or "")
+    return os.path.join(CLAUDE, "projects", slug, f"{agent.get('sessionId')}.jsonl")
+
+
+SWITCHED = re.compile(r"<local-command-stdout>Set model to `?([^`<]+?)`? (?:for this session only|and saved)")
+
+
+def model_switch(line):
+    """What one transcript line says /model changed the model to, as (name, ms), or None."""
+    if "Set model to" not in line:
+        return None
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    content = (row.get("message") or {}).get("content")
+    if row.get("type") != "user" or not isinstance(content, str):
+        return None
+    m = SWITCHED.match(content)
+    if not m:
+        return None
+    try:
+        at = datetime.fromisoformat(str(row.get("timestamp")).replace("Z", "+00:00")).timestamp() * 1000
+    except ValueError:
+        at = 0
+    return m.group(1), at
+
+
+def transcript_facts(path):
+    """What the transcript's tail knows: (said, tokens, model, switch).
+
+    said is the last thing the assistant said; tokens and model come from its
+    last request; switch is a /model change made after that request, as
+    (name, ms), or None. A switch is not in any reply until the next turn, so
+    it is the only place the new model shows.
+    """
+    said, tokens, model, switch = "", 0, "", None
+    for line in reversed(tail_lines(path)):
+        if said and tokens:
+            break
+        if not tokens and switch is None:
+            switch = model_switch(line)
+            if switch:
+                continue
+        if '"assistant"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("type") != "assistant" or row.get("isSidechain"):
+            continue
+        msg = row.get("message") or {}
+        if not tokens:
+            u = msg.get("usage") or {}
+            model = msg.get("model") or ""
+            tokens = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (
+                u.get("cache_creation_input_tokens") or 0)
+        if not said:
+            for part in msg.get("content") or []:
+                if isinstance(part, dict) and part.get("type") == "text" and part.get("text", "").strip():
+                    said = one_line(part["text"])
+                    break
+    return said, tokens, model, switch
+
+
+def rex_map():
+    """Find every terminal pane: its tab, its foreground pid and that pid's command line."""
+    panes = []
+    listing = run_json(["rex", "ls", "--json"])
+    sessions = (listing or {}).get("sessions") if isinstance(listing, dict) else listing
+    for sess in sessions or []:
+        sid = sess.get("session_id")
+        view = run_json(["rex", "session", "inspect", sid, "--json"])
+        if not view:
+            continue
+        for index, win in enumerate(view.get("windows") or [], start=1):
+            for layer in win.get("layers") or []:
+                for block in layer.get("blocks") or []:
+                    bid = block.get("block_id")
+                    if bid == SELF_BLOCK or not str(block.get("flavor", "")).startswith("com.superlogical.terminal"):
+                        continue
+                    proc = run_json(["rex", "block", "call", "-b", bid, "process"]) or {}
+                    fg = proc.get("foreground") or {}
+                    panes.append({
+                        "block": bid, "window": win.get("window_id"), "session": sid,
+                        "session_label": sess.get("label") or "", "tab": index,
+                        "pid": fg.get("pid"), "name": fg.get("name") or "",
+                    })
+    pids = [str(p["pid"]) for p in panes if p["pid"] and "claude" in p["name"]]
+    args = {}
+    if pids:
+        _, out = run(["ps", "-o", "pid=,args=", "-p", ",".join(pids)])
+        for line in out.splitlines():
+            pid, _, rest = line.strip().partition(" ")
+            args[pid] = rest.strip()
+    for p in panes:
+        p["args"] = args.get(str(p["pid"]), "")
+        # `claude agents` shows whichever session was opened from its list, and
+        # its command line does not say which. The terminal title does.
+        p["title"] = ""
+        if "agents" in p["args"].split()[1:2]:
+            p["title"] = (run_json(["rex", "block", "call", "-b", p["block"], "title"]) or {}).get("title") or ""
+    return panes
+
+
+def find_pane(agent, panes):
+    pid, short = agent.get("pid"), agent.get("id")
+    for p in panes:
+        if pid and p["pid"] == pid:
+            return p
+    for p in panes:
+        words = p["args"].split()
+        if "attach" in words:
+            target = " ".join(words[words.index("attach") + 1:]).strip("'\"")
+            if target and (target == short or target == agent.get("sessionId") or target == agent.get("name")):
+                return p
+    # The agents view, open on this session. Attaching from a second tab would
+    # take the session away from it, so this pane IS the session's tab.
+    if agent.get("kind") == "background" and agent.get("name"):
+        for p in panes:
+            if p.get("title") and p["title"].strip() == agent["name"].strip():
+                return p
+    return None
+
+
+def sweep_snapshots(live_ids):
+    """Remove the bridge snapshots of sessions that are gone: ended ones, and
+    ones no listed session owns that have not been written for a day."""
+    try:
+        names = os.listdir(BRIDGE_DIR)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(BRIDGE_DIR, name)
+        if not name.endswith(".json") or name[:-5] in live_ids:
+            continue
+        try:
+            stale = time.time() - os.path.getmtime(path) > 86400
+            if stale or (read_json(path) or {}).get("ended"):
+                os.remove(path)
+        except OSError:
+            pass
+
+
+def collect(my_session, my_window):
+    raw = run_json(["claude", "agents", "--json"]) or []
+    panes = rex_map()
+    agents = []
+    for a in raw:
+        job = read_json(os.path.join(CLAUDE, "jobs", a["id"], "state.json")) if a.get("id") else None
+        pane = find_pane(a, panes)
+        status = None
+        if pane:
+            st = run_json(["rex", "block", "call", "-b", pane["block"], "program_status"]) or {}
+            recs = [r for r in st.get("records") or [] if not r.get("id")]
+            status = recs[0] if recs else None
+
+        blocked = a.get("state") == "blocked" or (status or {}).get("state") == "blocked"
+        busy = a.get("status") == "busy"
+        group = "blocked" if blocked else "working" if busy else "idle"
+
+        said, tokens, model, switch = transcript_facts(transcript_path(a, job))
+        bridge = read_json(os.path.join(BRIDGE_DIR, f"{a.get('sessionId')}.json")) or {}
+        if bridge.get("ended"):
+            bridge = {}
+        now = ""
+        if bridge.get("now"):
+            now = one_line(bridge["now"])
+        elif status and status.get("msg"):
+            now = one_line(status["msg"])
+        elif job and job.get("detail") and group != "idle":
+            now = one_line(job["detail"])
+
+        if pane is None:
+            where, where_kind = "no tab", "none"
+        elif pane["window"] == my_window:
+            where, where_kind = "this tab", "tab"
+        elif pane["session"] == my_session:
+            where, where_kind = f"tab {pane['tab']}", "tab"
+        else:
+            where, where_kind = f"{pane['session_label']}:{pane['tab']}", "tab"
+
+        facts = []
+        if group == "blocked":
+            kind = (status or {}).get("kind")
+            needs = {"permission": "Your permission", "question": "An answer from you", "auth": "A sign-in"}.get(
+                kind, "Your reply")
+            facts.append(("needs", needs, "warn"))
+        if now:
+            facts.append(("now", now))
+        if said:
+            facts.append(("said", said))
+        turn = bridge.get("turn")
+        if isinstance(turn, dict) and turn.get("startedAt") and group != "idle":
+            facts.append(("turn", f"{span(time.time() - turn['startedAt'] / 1000)} · step {turn.get('steps', 0)}"))
+        subagents = bridge.get("agents") or []
+        fan = (job or {}).get("fan") or []
+        if subagents:
+            first = subagents[0]
+            facts.append(("agents", f"{len(subagents)} · {first.get('type', '')}: {first.get('description', '')}"))
+        elif fan:
+            facts.append(("running", f"{len(fan)} · " + one_line(fan[0].get("label", ""), 120)))
+        context = bridge.get("context") or {}
+        if context.get("tokens") and context.get("window"):
+            # The mod reports the model's real window.
+            facts.append(("context", (context["tokens"], context["window"]), "bar"))
+        elif tokens:
+            # Without the mod the window is a guess from the last request's size.
+            window = 1_000_000 if tokens > 200_000 or "1m" in model.lower() else 200_000
+            facts.append(("context", (tokens, window), "bar"))
+        kind_text = "Background session" if a.get("kind") == "background" else "Started with plain claude"
+        if not a.get("pid"):
+            kind_text += ", not running now"
+        model_id = bridge.get("model") or model
+        if switch and switch[1] >= (bridge.get("updatedAt") or 0):
+            # Changed with /model since the mod last wrote: the mod only writes on a turn.
+            model_id = switch[0]
+        if model_id:
+            facts.append(("model", model_id))
+        facts.append(("kind", kind_text))
+        facts.append(("folder", short_dir(a.get("cwd"))))
+
+        # A background session that is not running is woken from its transcript.
+        # One stopped before its first reply has none: claude can only remove it.
+        lost = unwakeable(a, os.path.exists(transcript_path(a, job)))
+        if lost:
+            group, sub = "idle", "stopped, nothing to reopen"
+        elif group == "blocked":
+            sub = "waiting for you"
+        elif group == "working":
+            sub = now or "working"
+        else:
+            sub = "finished" if a.get("state") == "done" else "idle"
+        agents.append({
+            "key": a.get("sessionId"), "id": a.get("id"), "pid": a.get("pid"), "kind": a.get("kind"),
+            "name": a.get("name") or a.get("id") or "claude", "cwd": a.get("cwd") or HOME,
+            "group": group, "model": model_tag(model_id), "pane": pane, "where": where, "where_kind": where_kind,
+            "age": age(a.get("startedAt")), "sub": f"{sub} · {short_dir(a.get('cwd'))}", "facts": facts,
+            "lost": lost,
+        })
+    order = {"blocked": 0, "working": 1, "idle": 2}
+    agents.sort(key=lambda x: order[x["group"]])
+    return agents
+
+
+# --------------------------------------------------------------------------
+# Actions
+# --------------------------------------------------------------------------
+
+
+MUX_LIB = os.environ.get("MUX_LIB", os.path.join(HOME, ".local", "lib"))
+
+
+def mux(snippet, *args):
+    """Run a line of zsh with the mux shim loaded, the house way to move the terminal.
+
+    Opening or focusing a tab with the rex CLI alone changes the session's
+    active window on the server, and the app goes on showing the tab it was on
+    (mux/rex.zsh, _mux_rx_show_window). The shim's functions also move the app.
+    """
+    return run(["zsh", "-fc", 'source "$0/mux.zsh" || exit 1\n' + snippet, MUX_LIB, *args], timeout=20)
+
+
+def unwakeable(listed, has_transcript):
+    """Whether a session `claude agents` lists can no longer be opened: a
+    background one that is not running and has no transcript to wake from."""
+    return listed.get("kind") == "background" and not listed.get("pid") and not has_transcript
+
+
+LOST = "It stopped before its first reply, so there is nothing to reopen"
+
+
+def open_refusal(agent):
+    """Why Enter cannot open this agent, known without trying; None when it can try."""
+    if agent.get("lost"):
+        return "Nothing to reopen; 󰘴 X removes it"
+    if not agent["pane"] and agent["kind"] != "background":
+        return "That session runs outside Rex, so there is no tab to focus"
+    return None
+
+
+# What a new tab runs. An attach that cannot open the session says why and
+# exits at once, and the tab would go with it before anyone could read it: a
+# tab whose attach lasted under three seconds waits for Enter instead.
+ATTACH = ('start=$(date +%s); claude attach "$1"; [ $(( $(date +%s) - start )) -ge 3 ] || '
+          '{ printf "\\nclaude attach %s ended at once. Press Enter to close this tab. " "$1"; read -r _; }')
+
+
+def open_agent(agent, my_session):
+    """Focus the agent's tab, or open one. Returns an error message or None."""
+    refusal = open_refusal(agent)
+    if refusal:
+        return refusal
+    pane = agent["pane"]
+    if pane:
+        code, _ = run(["rex", "focus", "-s", pane["session"], pane["block"]])
+        if code != 0:
+            return "Rex could not focus that tab"
+        mux('_mux_rx_show_window "$1" "$2"', pane["session"], pane["window"])
+        return None
+    code, _ = mux('mux::new_tab --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "$5"',
+                  my_session, agent["name"][:60], agent["cwd"], ATTACH, agent["id"])
+    return None if code == 0 else "Rex could not open a tab"
+
+
+def open_detached(agent, my_session):
+    """Open the agent from a process of its own, so the panel can close at once.
+
+    Opening takes a second or two (the shim, Rex, the app), and the panel's
+    pane lives as long as its process does. The worker is this script again,
+    in a session of its own so the closing pane does not take it along.
+    """
+    wanted = {k: agent.get(k) for k in ("id", "key", "pid", "kind", "name", "cwd", "pane", "lost")}
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--open", json.dumps(wanted), my_session],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def reach(agent, label):
+    """A pane to type into for this session: (block, temp, error).
+
+    Its own tab when it has one; else a hidden pane attached to it, returned
+    as temp too, for the caller to close.
+    """
+    pane = agent["pane"]
+    if pane:
+        return pane["block"], None, None
+    if agent["kind"] != "background" or not agent["pid"]:
+        return None, None, "It has no tab and is not running, so it cannot be reached from here"
+    made = run_json(["rex", "api", "call", "-s", SELF_BLOCK, "session.new_block", json.dumps({
+        "flavor": "com.superlogical.terminal.shell", "label": label,
+        "options": {"command": ["claude", "attach", agent["id"]], "cwd": agent["cwd"],
+                    "size": {"columns": 120, "rows": 40}},
+    })])
+    temp = (made or {}).get("block_id")
+    if not temp:
+        return None, None, "Could not reach the session"
+    time.sleep(4)  # let the attach draw its prompt
+    return temp, temp, None
+
+
+def prompt_text(text):
+    """What a session's prompt holds, read off its screen; None when no prompt shows."""
+    lines = [line for line in text.splitlines() if line.startswith("❯")]
+    return lines[-1][1:].strip() if lines else None
+
+
+def read_screen(block):
+    return run(["rex", "capture", "--trim", "-b", block])[1]
+
+
+def await_screen(block, wanted, seconds):
+    """Poll the pane until wanted(text) holds. Returns the text, or "" in time."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        text = read_screen(block)
+        if wanted(text):
+            return text
+        time.sleep(0.25)
+    return ""
+
+
+def submit_command(block, command):
+    """Type a slash command at the session's prompt and press Enter. False when it was not sent.
+
+    The prompt may hold a draft the person is writing: typed after it, the
+    command would be sent to the model as part of the draft. So Enter is pressed
+    only once the prompt reads as the command alone; otherwise what was typed
+    is taken back and the draft is left as it was.
+    """
+    run(["rex", "send", "-b", block, command])
+    if await_screen(block, lambda t: prompt_text(t) == command, 2):
+        run(["rex", "send-key", "-b", block, "enter"])
+        return True
+    for _ in command:
+        run(["rex", "send-key", "-b", block, "backspace"])
+    return False
+
+
+DRAFT = "It has something typed at its prompt; nothing was changed"
+
+
+def rename_agent(agent, new_name):
+    """Type /rename into the session. Returns a message for the status line."""
+    if agent["group"] == "blocked":
+        return "It is waiting on a prompt; answer that first, then rename"
+    block, temp, error = reach(agent, "rename")
+    if error:
+        return error
+    sent = submit_command(block, f"/rename {new_name}")
+    time.sleep(2 if sent else 0)
+    if temp:
+        run(["rex", "block", "close", temp])
+    if not sent:
+        return DRAFT
+    listed = run_json(["claude", "agents", "--json"]) or []
+    names = [x.get("name") for x in listed if x.get("sessionId") == agent["key"]]
+    if names and names[0] == new_name:
+        return f"Renamed to {new_name}"
+    return "Sent /rename, but the name has not changed; the session may be busy with a prompt"
+
+
+# ---- changing the model ----
+#
+# `/model NAME` would do it in one line, but it also saves NAME as the default
+# for every new session. Only the picker (`/model` alone) offers "this session
+# only", on its S key, so the panel drives the picker: open it, read where the
+# cursor is, move to the row, press S, and answer the "Switch model?" question
+# that follows when the conversation is cached. Every step reads the screen
+# before the next key, because a key sent to the wrong screen is typed into the
+# conversation or, worse, pressed in the picker (Enter there saves a default).
+
+MODEL_CHOICES = ("fable", "opus", "sonnet", "haiku")
+PICKER_HINT = "s to use this session only"
+PICKER_ROW = re.compile(r"^\s*(❯)?\s*(\d+)\.\s+(.+?)(?:\s{2,}.*)?$")
+
+
+def screen_tail(text, lines=3):
+    """The last few lines of a screen that have something on them, as one string."""
+    return "\n".join([line for line in text.splitlines() if line.strip()][-lines:])
+
+
+def picker_open(text):
+    """Whether the model picker is what the screen ends with."""
+    return PICKER_HINT in screen_tail(text)
+
+
+def picker_rows(text):
+    """The picker's numbered rows, top to bottom, as dicts: name, cursor, current."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == "Select model"]
+    rows = []
+    for line in lines[starts[-1]:] if starts else []:
+        m = PICKER_ROW.match(line)
+        if m:
+            name = m.group(3).strip()
+            rows.append({"name": name.replace("✔", "").strip(), "cursor": bool(m.group(1)), "current": "✔" in name})
+    return rows
+
+
+def picker_steps(rows, wanted):
+    """How many rows down (negative: up) the cursor is from the row to press S on.
+
+    wanted is a family ("opus") or "current" for the row the session is on now,
+    which is the way out of the picker that changes nothing. None when the
+    picker has no such row or shows no cursor. The "Default" row is never the
+    answer: what it means is the account's to decide.
+    """
+    at = next((i for i, row in enumerate(rows) if row["cursor"]), None)
+    if wanted == "current":
+        to = next((i for i, row in enumerate(rows) if row["current"]), None)
+    else:
+        to = next((i for i, row in enumerate(rows)
+                   if row["name"].lower().startswith(wanted) and not row["name"].lower().startswith("default")), None)
+    if at is None or to is None:
+        return None
+    return to - at
+
+
+def picker_go(block, wanted):
+    """Move the picker's cursor to a row and check it got there. Returns the row's name, or ""."""
+    steps = picker_steps(picker_rows(read_screen(block)), wanted)
+    if steps is None:
+        return ""
+    for _ in range(abs(steps)):
+        run(["rex", "send-key", "-b", block, "down" if steps > 0 else "up"])
+        time.sleep(0.15)
+    text = await_screen(block, lambda t: picker_open(t) and picker_steps(picker_rows(t), wanted) == 0, 3)
+    return next((row["name"] for row in picker_rows(text) if row["cursor"]), "")
+
+
+def picker_leave(block):
+    """Leave the picker with nothing changed: S on the model it is already on."""
+    if picker_go(block, "current"):
+        run(["rex", "send", "-b", block, "s"])
+        return await_screen(block, lambda t: not picker_open(t), 4) != ""
+    return False
+
+
+def set_model(agent, family):
+    """Change one session's model, for that session only. Returns a message for the status line."""
+    if agent["group"] == "blocked":
+        return "It is waiting on a prompt; answer that first, then change the model"
+    block, temp, error = reach(agent, "model")
+    if error:
+        return error
+    try:
+        if picker_open(read_screen(block)):
+            return "Its model picker is already open; finish there first"
+        if not submit_command(block, "/model"):
+            return DRAFT
+        if not await_screen(block, picker_open, 6):
+            return "The model picker did not open; nothing was changed"
+        name = picker_go(block, family)
+        if not name:
+            left = picker_leave(block)
+            return f"It has no {family} model to pick" + ("" if left else "; its model picker was left open")
+        run(["rex", "send", "-b", block, "s"])
+        text = await_screen(block, lambda t: not picker_open(t), 5)
+        if not text:
+            return "The model picker did not answer; look at the session"
+        if "Switch model?" in screen_tail(text, 12):
+            # The conversation is cached for the old model; the first choice is "Yes, switch".
+            run(["rex", "send-key", "-b", block, "enter"])
+            text = await_screen(block, lambda t: "Switch model?" not in screen_tail(t, 12), 5)
+        if f"Set model to {name} for this session only" in screen_tail(text, 12):
+            return f"Now on {name}, for this session only"
+        return f"Asked for {name}, but the session did not confirm it; look at the session"
+    finally:
+        if temp:
+            run(["rex", "block", "close", temp])
+
+
+def kill_agent(agent):
+    if agent["kind"] == "background" and agent["id"] and not agent["pid"]:
+        # Not running: nothing to stop, only an entry to take off the list.
+        code, _ = run(["claude", "rm", agent["id"]], timeout=20)
+        return "Removed from the list" if code == 0 else "claude rm would not remove it; try it in a terminal"
+    if agent["kind"] == "background" and agent["id"]:
+        code, _ = run(["claude", "stop", agent["id"]], timeout=20)
+        return "Stopped; its conversation is kept" if code == 0 else "claude stop failed"
+    if agent["pid"]:
+        try:
+            os.kill(agent["pid"], signal.SIGTERM)
+            return "Stopped; resume it with claude --resume"
+        except OSError as e:
+            return f"Could not stop it: {e.strerror}"
+    return "Nothing to stop"
+
+
+def new_agent(prompt, cwd):
+    code, _ = run(["claude", "--bg", prompt], timeout=30, cwd=cwd)
+    return "Started a background agent" if code == 0 else "claude --bg failed"
+
+
+# --------------------------------------------------------------------------
+# Drawing
+# --------------------------------------------------------------------------
+
+# The look follows the chezmoi dialog standard (theme-common.zsh, pick-common.zsh,
+# rex-modal): a mantle canvas, a blank line, "▓▓▓ Title" in the title colour, a
+# ━ rule with a 2-cell inset, and a footer of "KEY label · KEY label" hints with
+# the keys in the key colour and the labels in the hint colour.
+
+def load_theme():
+    """Each colour the panel uses, as (r, g, b): the palette's role when it names one,
+    else the palette slot the role is built from."""
+    palette = load_palette()
+    roles = (read_json(palette_json_path()) or {}).get("roles") or {}
+    ui, state, action = roles.get("ui") or {}, roles.get("state") or {}, roles.get("action") or {}
+
+    def pick(role, slot):
+        if isinstance(role, str) and re.fullmatch(r"#?[0-9a-fA-F]{6}", role):
+            h = role.lstrip("#")
+            return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+        return palette[slot]
+
+    return {
+        "canvas": pick(ui.get("dialog_bg"), "MANTLE"), "title": pick(ui.get("title"), "MAUVE"),
+        "rule": pick(ui.get("separator"), "SURFACE0"), "key": pick(ui.get("key"), "WHITE"),
+        "hint": pick(ui.get("hint"), "OVERLAY1"), "text": pick(ui.get("fg"), "TEXT"),
+        "dim": palette["SUBTEXT0"], "accent": pick(ui.get("accent"), "MAUVE"),
+        "link": pick(ui.get("link"), "BLUE"), "select": pick(ui.get("surface"), "SURFACE0"),
+        "box": pick(ui.get("bg_deep"), "CRUST"), "track": pick(ui.get("surface_hi"), "SURFACE1"),
+        "blocked": pick(action.get("caution"), "PEACH"), "working": palette["BLUE"],
+        "ok": pick(state.get("success"), "GREEN"), "warn": pick(state.get("warning"), "YELLOW"),
+        "danger": pick(state.get("error"), "RED"),
+        # Model tiers, most capable first; the pill's text is drawn in "ink".
+        "tier-top": palette["MAUVE"], "tier-high": palette["PEACH"], "tier-mid": palette["BLUE"],
+        "tier-light": palette["GREEN"], "tier-other": palette["OVERLAY1"], "ink": palette["CRUST"],
+    }
+
+
+def rgb(colour):
+    return f"{colour[0]};{colour[1]};{colour[2]}"
+
+
+THEME = load_theme()
+RESET = "\x1b[0m"
+FG = {name: f"\x1b[22;38;2;{rgb(value)}m" for name, value in THEME.items()}
+FG["bold"] = f"\x1b[1;38;2;{rgb(THEME['text'])}m"
+FG["title"] = f"\x1b[1;38;2;{rgb(THEME['title'])}m"
+BG = {name: f"\x1b[48;2;{rgb(THEME[name])}m" for name in ("canvas", "select", "box")}
+# A pill is three segments: a left cap, the label on the tier's colour, a right
+# cap. The caps are the powerline half-circles, drawn in the tier's colour.
+PILL_LEFT, PILL_RIGHT = "\ue0b6", "\ue0b4"
+for _tier in ("top", "high", "mid", "light", "other"):
+    FG[f"pill-{_tier}"] = f"\x1b[1;38;2;{rgb(THEME['ink'])};48;2;{rgb(THEME['tier-' + _tier])}m"
+    FG[f"cap-{_tier}"] = FG[f"tier-{_tier}"]
+
+
+def pill(tag):
+    """Segments for a model pill, and the cells they take. Nothing for an unknown model."""
+    if not tag:
+        return [], 0
+    tier, label = tag
+    return ([(f"cap-{tier}", PILL_LEFT), (f"pill-{tier}", label), (f"cap-{tier}", PILL_RIGHT)],
+            text_width(label) + 2)
+
+
+def model_chooser(chosen):
+    """The status line while M is choosing: each family with the number that picks it,
+    in its tier colour, the chosen one as a pill."""
+    segs = [("link", "Model: ")]
+    for i, family in enumerate(MODEL_CHOICES):
+        tier, label = MODEL_TIERS[family], f"{i + 1} {family}"
+        segs += pill((tier, label))[0] if i == chosen else [(f"tier-{tier}", f" {label} ")]
+    return segs
+
+
+GLYPH = {"blocked": ("▲", "blocked"), "working": ("●", "working"), "idle": ("○", "dim")}
+GROUP_TITLE = {"blocked": "NEEDS YOU", "working": "WORKING", "idle": "IDLE"}
+NBSP = " "
+INSET = 2
+
+
+def paint(segments, width, bg="canvas", left=INSET, right=INSET):
+    """One line exactly width cells wide: canvas margins around (style, text) segments on bg."""
+    inner = max(0, width - left - right)
+    out, used = [BG["canvas"], " " * left, BG[bg]], 0
+    for style, text in segments:
+        room = inner - used
+        if room <= 0:
+            break
+        text = clip(text, room)
+        out.append(BG[bg] + FG[style] + text)
+        used += text_width(text)
+    out.append(RESET + BG[bg] + " " * max(0, inner - used))
+    out.append(BG["canvas"] + " " * right + RESET)
+    return "".join(out)
+
+
+def hint_lines(rows, width):
+    """Footer hints in the standard shape. rows is a list of lines, each a list of (key, label).
+
+    A glyph key gets two cells before its label, a plain key one. A line too long for
+    the width is wrapped by whole items.
+    """
+    lines = []
+    for pairs in rows:
+        current, used = [], 0
+        for key, label in pairs:
+            gap = NBSP if key.isascii() else NBSP * 2
+            cells = text_width(key) + len(gap) + text_width(label)
+            sep = 3 if current else 0
+            if current and used + sep + cells > width:
+                lines.append(current)
+                current, used, sep = [], 0, 0
+            if sep:
+                current.append(("hint", " · "))
+            current += [("key", key), ("hint", gap + label)]
+            used += sep + cells
+        if current:
+            lines.append(current)
+    return lines
+
+
+def context_bar(tokens, window, room):
+    """Returns segments for a context meter: filled and empty cells, then the numbers."""
+    share = min(1.0, tokens / window)
+    cells = 16 if room >= 36 else 10
+    filled = max(1, round(share * cells)) if tokens else 0
+    size = "1M" if window >= 1_000_000 else f"{window // 1000}k"
+    colour = "blocked" if share >= 0.8 else "working"
+    return [(colour, "█" * filled), ("track", "█" * (cells - filled)),
+            ("text", f" {share * 100:.0f}%"), ("dim", f" · {tokens / 1000:.0f}k/{size}")]
+
+
+
+class Panel:
+    def __init__(self, start_cwd):
+        self.start_cwd = start_cwd
+        self.agents = []
+        self.loaded = False
+        self.selected_key = None
+        self.expanded = set()
+        self.mode = "list"  # list | input | confirm | choose
+        self.choice = 0
+        self.choose_done = None
+        self.input_label = ""
+        self.input_text = ""
+        self.input_done = None
+        self.confirm_done = None
+        self.message = ""
+        self.message_until = 0
+        self.scroll = 0
+        self.lock = threading.Lock()
+        self.dirty = threading.Event()
+        self.stop = False
+        me = run_json(["rex", "whoami", "--json"]) or {}
+        self.my_session = me.get("session_id") or ""
+        self.my_window = me.get("window_id") or ""
+
+    # ---- data ----
+
+    def refresh_loop(self):
+        swept = False
+        while not self.stop:
+            try:
+                agents = collect(self.my_session, self.my_window)
+                if not swept:
+                    swept = True
+                    sweep_snapshots({a["key"] for a in agents})
+            except Exception as e:  # keep the panel alive whatever a refresh hits
+                agents = None
+                self.say(f"Refresh failed: {e}")
+            if agents is not None:
+                with self.lock:
+                    self.agents = agents
+                    self.loaded = True
+                    keys = [a["key"] for a in agents]
+                    if self.selected_key not in keys:
+                        self.selected_key = keys[0] if keys else None
+            self.dirty.set()
+            for _ in range(int(REFRESH_SECONDS * 10)):
+                if self.stop or self.force_refresh:
+                    break
+                time.sleep(0.1)
+            self.force_refresh = False
+
+    force_refresh = False
+
+    def say(self, text, seconds=5):
+        self.message = text
+        self.message_until = time.time() + seconds
+        self.dirty.set()
+
+    def current(self):
+        for a in self.agents:
+            if a["key"] == self.selected_key:
+                return a
+        return None
+
+    def move(self, step):
+        keys = [a["key"] for a in self.agents]
+        if not keys:
+            return
+        i = keys.index(self.selected_key) if self.selected_key in keys else 0
+        self.selected_key = keys[max(0, min(len(keys) - 1, i + step))]
+
+    # ---- drawing ----
+
+    def body_lines(self, width):
+        """Returns (lines, index of the selected row's first line, its height)."""
+        lines, sel_at, sel_height = [], 0, 1
+        inner = width - 2 * INSET
+        if not self.loaded:
+            return [paint([("dim", " Loading…")], width)], 0, 1
+        if not self.agents:
+            lines.append(paint([], width))
+            lines.append(paint([("bold", " No agents running")], width))
+            lines.append(paint([("dim", " Any claude you start in a tab shows up here.")], width))
+            lines.append(paint([("key", " N"), ("hint", NBSP + "starts a background agent")], width))
+            return lines, 0, 1
+        last_group = None
+        for a in self.agents:
+            if a["group"] != last_group:
+                if last_group is not None:
+                    lines.append(paint([], width))
+                last_group = a["group"]
+                lines.append(paint([("dim", " " + GROUP_TITLE[a["group"]])], width))
+            sel = a["key"] == self.selected_key
+            is_open = a["key"] in self.expanded
+            row_bg = "select" if sel else "canvas"
+            start = len(lines)
+            glyph, colour = GLYPH[a["group"]]
+            chevron = "▾" if is_open else "▸"
+            where_style = "accent" if a["where_kind"] == "tab" else "dim"
+            tag, tag_cells = pill(a["model"])
+            if inner < 52:
+                # Narrow panel: the first line is the name and the model pill.
+                name_room = max(4, inner - 6 - (tag_cells + 1 if tag else 0))
+                name = clip(a["name"], name_room)
+                pad = " " * (name_room - text_width(name))
+                lines.append(paint(
+                    [("text", " "), (colour, glyph), ("text", " "), ("bold", name + pad)]
+                    + ([("text", " ")] + tag if tag else []) + [("dim", f" {chevron} ")],
+                    width, row_bg))
+                lines.append(paint([
+                    ("text", "   "), (where_style, a["where"]), ("dim", f" · {a['age']} · {a['sub']}"),
+                ], width, row_bg))
+            else:
+                tail = f" {a['where']}  {a['age']:>3} {chevron} "
+                name_room = max(4, inner - 3 - text_width(tail) - (tag_cells + 1 if tag else 0))
+                name = clip(a["name"], name_room)
+                pad = " " * (name_room - text_width(name))
+                lines.append(paint(
+                    [("text", " "), (colour, glyph), ("text", " "), ("bold", name + pad)]
+                    + ([("text", " ")] + tag if tag else [])
+                    + [(where_style, f" {a['where']}"), ("dim", f"  {a['age']:>3} {chevron} ")],
+                    width, row_bg))
+                lines.append(paint([("dim", "   " + a["sub"])], width, row_bg))
+            if is_open:
+                left = INSET + 1  # the bullet's column
+                room = max(10, width - left - INSET - 11)
+                box = lambda segs: paint(segs, width, "box", left, INSET)
+                lines.append(box([]))
+                for fact in a["facts"]:
+                    key, value = fact[0], fact[1]
+                    kind = fact[2] if len(fact) > 2 else "text"
+                    label = ("dim", " " + key.ljust(9))
+                    if kind == "bar":
+                        lines.append(box([label] + context_bar(value[0], value[1], room)))
+                        continue
+                    wrapped = textwrap.wrap(value, room)[:4] or [""]
+                    for n, piece in enumerate(wrapped):
+                        lines.append(box([label if n == 0 else ("dim", " " * 10),
+                                          ("blocked" if kind == "warn" else "text", piece)]))
+                lines.append(box([]))
+                if a.get("lost"):
+                    for piece in textwrap.wrap(LOST + ".", room + 9):
+                        lines.append(box([("blocked", " " + piece)]))
+                    lines.append(box([("key", " 󰘴 X"), ("link", NBSP * 2 + "removes it from the list")]))
+                else:
+                    action = f"focuses {a['where']}" if a["pane"] else "opens it in a new tab"
+                    lines.append(box([("key", " 󰌑"), ("link", NBSP * 2 + action)]))
+                lines.append(box([]))
+                lines.append(paint([], width))
+            if sel:
+                sel_at, sel_height = start, len(lines) - start
+        return lines, sel_at, sel_height
+
+    def draw(self):
+        size = os.get_terminal_size()
+        width, height = size.columns, size.lines
+        inner = width - 2 * INSET
+        with self.lock:
+            counts = {g: sum(1 for a in self.agents if a["group"] == g) for g in GLYPH}
+            body, sel_at, sel_height = self.body_lines(width)
+
+        # Title block: blank, "▓▓▓ Title", ━ rule.
+        needs = "needs" if counts["blocked"] == 1 else "need"
+        summary = f"{counts['blocked']} {needs} you · {counts['working']} working · {counts['idle']} idle"
+        title = "▓▓▓ Agents"
+        gap = inner - text_width(title) - text_width(summary)
+        fits = gap >= 2
+        title_segs = [("title", title)] + ([("text", " " * gap), ("hint", summary)] if fits else [])
+        # Too narrow for the counts beside the title: they take the line under the rule.
+        under = paint([] if fits else [("hint", " " + summary)], width)
+        top = [paint([], width), paint(title_segs, width), paint([("rule", "━" * inner)], width), under]
+        if not fits:
+            top.append(paint([], width))
+
+        # Footer: a status line, then the key hints.
+        if self.mode == "input":
+            status = paint([("link", f"{self.input_label} "), ("text", self.input_text), ("accent", "▏")], width)
+            rows = [[("󰌑", "confirm"), ("󱊷", "cancel")]]
+        elif self.mode == "confirm":
+            status = paint([("warn", self.message)], width)
+            rows = [[("Y", "yes"), ("N", "no")]]
+        elif self.mode == "choose":
+            status = paint(model_chooser(self.choice), width)
+            rows = [[("← / →", "choose"), ("1-4", "pick"), ("󰌑", "set"), ("󱊷", "cancel")]]
+        else:
+            if time.time() > self.message_until:
+                self.message = ""
+            status = paint([("ok", self.message)], width)
+            rows = [[("N", "new"), ("R", "rename"), ("M", "model"), ("󰘴 X", "kill")],
+                    [("↑ / ↓", "move"), ("\U000F0312", "details"), ("󰌑", "open"), ("󱊷", "close")]]
+        bottom = [status, paint([], width)] + [paint(segs, width) for segs in hint_lines(rows, inner)]
+
+        room = max(1, height - len(top) - len(bottom))
+        if sel_at < self.scroll:
+            self.scroll = max(0, sel_at - 1)
+        if sel_at + sel_height > self.scroll + room:
+            self.scroll = min(sel_at, sel_at + sel_height - room)
+        self.scroll = max(0, min(self.scroll, max(0, len(body) - room)))
+        shown = body[self.scroll:self.scroll + room]
+        shown += [paint([], width)] * (room - len(shown))
+
+        frame = top + shown + bottom
+        sys.stdout.write("\x1b[H" + "\r\n".join(frame[:height]))
+        sys.stdout.flush()
+
+    # ---- input ----
+
+    def ask(self, label, initial, done):
+        self.mode, self.input_label, self.input_text, self.input_done = "input", label, initial, done
+
+    def background(self, work):
+        def runner():
+            self.say(work() or "")
+            self.force_refresh = True
+        threading.Thread(target=runner, daemon=True).start()
+
+    def on_key(self, key):
+        """Handle one key. Returns True when the panel should close."""
+        if self.mode == "input":
+            if key == "esc":
+                self.mode = "list"
+            elif key == "enter":
+                text, done = self.input_text.strip(), self.input_done
+                self.mode = "list"
+                if text:
+                    done(text)
+            elif key == "backspace":
+                self.input_text = self.input_text[:-1]
+            elif len(key) == 1 and key.isprintable():
+                self.input_text += key
+            return False
+
+        if self.mode == "choose":
+            numbers = [str(n) for n in range(1, len(MODEL_CHOICES) + 1)]
+            if key in ("left", "up", "h", "H"):
+                self.choice = (self.choice - 1) % len(MODEL_CHOICES)
+            elif key in ("right", "down", "tab", "l", "L"):
+                self.choice = (self.choice + 1) % len(MODEL_CHOICES)
+            elif key == "enter" or key in numbers:
+                if key != "enter":
+                    self.choice = numbers.index(key)
+                self.mode = "list"
+                self.choose_done(MODEL_CHOICES[self.choice])
+            else:
+                self.mode = "list"
+            return False
+
+        if self.mode == "confirm":
+            done = self.confirm_done
+            self.mode, self.message = "list", ""
+            if key in ("y", "Y"):
+                done()
+            return False
+
+        a = self.current()
+        if len(key) == 1:
+            key = key.lower()
+        if key in ("esc", "q"):
+            return True
+        if key in ("down", "j"):
+            self.move(1)
+        elif key in ("up", "k"):
+            self.move(-1)
+        elif key == "n":
+            self.ask("New agent:", "", lambda text: self.background(lambda: new_agent(text, self.start_cwd)))
+        elif a is None:
+            return False
+        elif key == "tab":
+            self.expanded ^= {a["key"]}
+        elif key == "enter":
+            error = open_refusal(a)
+            if error is None:
+                open_detached(a, self.my_session)
+                return True
+            self.say(error)
+        elif key == "r":
+            self.ask("Rename to:", a["name"], lambda text: (
+                self.say("Renaming…", 30), self.background(lambda: rename_agent(a, text))))
+        elif key == "m":
+            now = (a["model"] or ("", ""))[1].split(" ")[0]
+            self.choice = MODEL_CHOICES.index(now) if now in MODEL_CHOICES else 0
+            self.mode = "choose"
+            self.choose_done = lambda family: (
+                self.say(f"Switching to {family}…", 40), self.background(lambda: set_model(a, family)))
+        elif key == "ctrl+x":
+            self.mode = "confirm"
+            running = a["pid"] or a["kind"] != "background"
+            self.message = (f"Stop “{clip(a['name'], 22)}”? It keeps its history." if running
+                            else f"Remove “{clip(a['name'], 22)}” from the list?")
+            self.confirm_done = lambda: (self.say("Stopping…" if running else "Removing…", 30),
+                                         self.background(lambda: kill_agent(a)))
+        return False
+
+
+KEYS = {
+    "\x1b[A": "up", "\x1b[B": "down", "\x1bOA": "up", "\x1bOB": "down",
+    "\x1b[C": "right", "\x1b[D": "left", "\x1bOC": "right", "\x1bOD": "left",
+    "\t": "tab", "\x18": "ctrl+x", "\r": "enter", "\n": "enter", "\x7f": "backspace", "\x08": "backspace", "\x1b": "esc",
+}
+
+
+def split_keys(data):
+    """Turn raw terminal input into key names and plain characters."""
+    out, i = [], 0
+    while i < len(data):
+        for seq, name in KEYS.items():
+            if len(seq) > 1 and data.startswith(seq, i):
+                out.append(name)
+                i += len(seq)
+                break
+        else:
+            ch = data[i]
+            if ch == "\x1b" and i + 1 < len(data):
+                # an escape sequence this panel has no use for: skip it whole
+                m = re.match(r"\x1b(\[[0-9;?]*[ -/]*[@-~]|O.|.)", data[i:])
+                i += len(m.group(0)) if m else 1
+                continue
+            out.append(KEYS.get(ch, ch))
+            i += 1
+    return out
+
+
+def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "--open":
+        # The worker open_detached starts. The panel is gone: an error goes to the desktop.
+        error = open_agent(json.loads(sys.argv[2]), sys.argv[3])
+        if error:
+            run([os.path.join(HOME, ".local", "bin", "notify"), f"Agents panel: {error}"])
+        return
+    start_cwd = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.getcwd()
+    if not sys.stdin.isatty():
+        print(json.dumps(collect("", ""), indent=2, default=str))
+        return
+    panel = Panel(start_cwd)
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+    tty.setraw(fd)
+    signal.signal(signal.SIGWINCH, lambda *_: panel.dirty.set())
+    threading.Thread(target=panel.refresh_loop, daemon=True).start()
+    try:
+        panel.draw()
+        while True:
+            ready, _, _ = select.select([fd], [], [], 0.2)
+            if ready:
+                data = os.read(fd, 4096).decode("utf-8", "ignore")
+                done = False
+                for key in split_keys(data):
+                    if panel.on_key(key):
+                        done = True
+                        break
+                if done:
+                    break
+                panel.dirty.set()
+            if panel.dirty.is_set() or panel.message:
+                panel.dirty.clear()
+                panel.draw()
+    finally:
+        panel.stop = True
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        sys.stdout.write("\x1b[?25h\x1b[?1049l")
+        sys.stdout.flush()
+
+
+if __name__ == "__main__":
+    main()

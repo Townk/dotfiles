@@ -1,0 +1,64 @@
+#!/bin/sh
+# rex-agents-panel: toggle the Claude agents panel, a floating layer docked
+# to the right edge of the active Rex tab. Run it again to close the panel.
+# The panel itself is ~/.local/libexec/claude-agents-panel.
+#
+#   rex-agents-panel [WIDTH]    WIDTH is the panel's share of the tab, 0-1
+#                               (default 0.45: its two hint lines need 49 cells)
+#
+# Bound to Cmd+Shift+A (keymap.yaml `direct`, the agents_panel action in
+# init.lua). From there REX_SESSION and REX_BLOCK name the focused pane; run
+# by hand in a pane, Rex's own REX_BLOCK does.
+
+set -eu
+
+label=claude-agents
+width=${1:-0.45}
+panel=${AGENTS_PANEL_BIN:-$HOME/.local/libexec/claude-agents-panel}
+
+# The action runs this with a short PATH that has no rex on it, so find the
+# binary the way _mux_rx_bin (lib/mux/rex.zsh) does. MUX_REX_BIN is the test seam.
+rex_bin() {
+  if [ -n "${MUX_REX_BIN:-}" ]; then printf '%s\n' "$MUX_REX_BIN"; return 0; fi
+  if command -v rex >/dev/null 2>&1; then command -v rex; return 0; fi
+  for c in "${REX_BIN_DIR:+$REX_BIN_DIR/rex}" \
+           "$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex" \
+           /opt/homebrew/bin/rex /usr/local/bin/rex "$HOME/.local/bin/rex"; do
+    [ -n "$c" ] && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  return 1
+}
+REX=$(rex_bin) || { echo "rex-agents-panel: rex not found" >&2; exit 1; }
+rex() { "$REX" "$@"; }
+
+session=${REX_SESSION:-}
+[ -n "$session" ] || session=$(rex whoami --json | jq -er '.session_id')
+
+# Already open somewhere in this session? Close it and stop.
+open=$(rex block ls -s "$session" --json | jq -r --arg l "$label" '.blocks[] | select(.label == $l) | .block_id')
+if [ -n "$open" ]; then
+  for b in $open; do rex block close "$b" >/dev/null; done
+  exit 0
+fi
+
+# A new agent starts in the focused pane's folder.
+focused=${REX_BLOCK:-}
+if [ -z "$focused" ]; then
+  focused=$(rex session inspect "$session" --json |
+    jq -r '. as $v | $v.windows[] | select(.window_id == $v.active_window_id) | .focused_block_id')
+fi
+cwd=$(rex block call -b "$focused" pwd 2>/dev/null | jq -r '.pwd // empty' 2>/dev/null | sed 's|^file://[^/]*||' || true)
+[ -d "${cwd:-}" ] || cwd=$HOME
+
+x=$(awk -v w="$width" 'BEGIN { printf "%.4f", 1 - w }')
+jq -n --arg s "$session" --arg l "$label" --arg panel "$panel" --arg cwd "$cwd" \
+      --argjson x "$x" --argjson w "$width" '{
+  session_id: $s,
+  bounds: [$x, 0, $w, 1],
+  focus: true,
+  layout: { block: {
+    flavor: "com.superlogical.terminal.shell",
+    label: $l,
+    options: { command: [$panel, $cwd], cwd: $cwd }
+  } }
+}' | rex api call -s "$session" session.new_layer - >/dev/null
