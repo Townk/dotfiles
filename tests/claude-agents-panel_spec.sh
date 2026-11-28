@@ -15,7 +15,7 @@ PANEL="$SHELLSPEC_PROJECT_ROOT/home/dot_local/libexec/executable_claude-agents-p
 
 # Run Python with the panel loaded as `panel`.
 panel_py() {
-  python3 -c 'import os, sys
+  python3 -c 'import json, os, sys
 import importlib.util
 from importlib.machinery import SourceFileLoader
 _loader = SourceFileLoader("panel", os.environ["PANEL"])
@@ -118,5 +118,126 @@ print(panel.pill(None))'
     keys() { panel_py 'print(panel.split_keys("\x1b[1;5Cx"))'; }
     When call keys
     The output should equal "['x']"
+  End
+
+  It 'reads the left and right arrows, which the model chooser moves with'
+    keys() { panel_py 'print(panel.split_keys("\x1b[D\x1b[C\x1bOD\x1bOC"))'; }
+    When call keys
+    The output should equal "['left', 'right', 'left', 'right']"
+  End
+
+  Describe 'changing the model'
+    # The picker as `/model` draws it, under a conversation that talks about it.
+    picker() {
+      PICKER_SCREEN='
+  as the hint says, s to use this session only
+     2.  not a row of the picker
+▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔
+  Select model
+  Your pick is the default for new sessions. For other models, use --model.
+
+    1.  Default (recommended)  Opus 5.5 · Best for everyday, complex tasks
+    2.  Opus 5.5               For complex work and everyday tasks
+  ❯ 3.  Fable 5.2 ✔            For your toughest challenges
+    4.  Sonnet 5.5             Most efficient for simpler tasks
+    5.  Haiku 5.5              Fastest for quick answers
+    ▸   More models
+
+  ◐ Medium effort (default) ←/→ to adjust
+
+  s to use this session only · Enter to save
+'
+      export PICKER_SCREEN
+    }
+    BeforeEach picker
+
+    It 'reads the rows of the picker, the cursor and the model in use'
+      rows() {
+        panel_py 'for row in panel.picker_rows(os.environ["PICKER_SCREEN"]):
+    print(row["name"], "|", "cursor" if row["cursor"] else "-", "|", "current" if row["current"] else "-")'
+      }
+      When call rows
+      The output should equal "Default (recommended) | - | -
+Opus 5.5 | - | -
+Fable 5.2 | cursor | current
+Sonnet 5.5 | - | -
+Haiku 5.5 | - | -"
+    End
+
+    It 'counts the rows from the cursor to a family, never taking the Default row for one'
+      steps() {
+        panel_py 'rows = panel.picker_rows(os.environ["PICKER_SCREEN"])
+print([panel.picker_steps(rows, w) for w in ("opus", "fable", "sonnet", "haiku", "current", "mythos")])'
+      }
+      When call steps
+      The output should equal "[-1, 0, 1, 2, 0, None]"
+    End
+
+    It 'has no way to a row when the screen shows no cursor'
+      lost() { panel_py 'print(panel.picker_steps(panel.picker_rows(os.environ["PICKER_SCREEN"].replace("❯", " ")), "opus"))'; }
+      When call lost
+      The output should equal "None"
+    End
+
+    It 'takes the picker for open only when the screen ends with it'
+      open_or_not() {
+        panel_py 'screen = os.environ["PICKER_SCREEN"]
+print(panel.picker_open(screen), panel.picker_open(screen + "\n❯ \n────\n  auto mode on\n"), panel.picker_open(""))'
+      }
+      When call open_or_not
+      The output should equal "True False False"
+    End
+
+    It 'reads what a prompt holds, to tell a command typed alone from one typed after a draft'
+      prompts() {
+        panel_py 'for screen in ("⏺ hi\n────\n❯ /model\n────\n  auto mode on", "❯ old turn\n⏺ hi\n❯ half a thought/model   \n────", "❯ \n────", "  Switch model?\n  ❯ 1. Yes"):
+    print(repr(panel.prompt_text(screen)))'
+      }
+      When call prompts
+      The output should equal "'/model'
+'half a thought/model'
+''
+None"
+    End
+
+    It 'reads a model change from the transcript line /model leaves'
+      switches() {
+        panel_py 'row = lambda kind, content: json.dumps({"type": kind, "timestamp": "2026-11-28T10:46:05.720Z", "message": {"content": content}})
+out = "<local-command-stdout>Set model to `Haiku 5.5` for this session only</local-command-stdout>"
+print(panel.model_switch(row("user", out)))
+print(panel.model_switch(row("user", out.replace("for this session only", "and saved as your default for new sessions")))[0])
+print(panel.model_switch(row("assistant", [{"type": "text", "text": out}])), panel.model_switch(row("user", "I typed Set model to x")))
+print(panel.model_tag(panel.model_switch(row("user", out))[0]))' 
+      }
+      When call switches
+      The output should equal "('Haiku 5.5', 1795862765720.0)
+Haiku 5.5
+None None
+('light', 'haiku 5.5')"
+    End
+
+    It 'moves the choice with H and L as with the arrows, and picks by number, not by letter'
+      chosen() {
+        panel_py 'p = panel.Panel.__new__(panel.Panel)
+picked = []
+def start():
+    p.mode, p.choice, p.choose_done = "choose", 0, picked.append
+start(); [p.on_key(k) for k in ("l", "L", "right", "h")]; print(p.choice, p.mode)
+p.on_key("H"); p.on_key("left"); print(p.choice)
+p.on_key("3"); print(picked, p.mode)
+start(); p.on_key("s"); print(picked, p.mode)'
+      }
+      When call chosen
+      The output should equal "2 choose
+0
+['sonnet'] list
+['sonnet'] list"
+    End
+
+    It 'offers the four families, each with its number, the chosen one as a pill'
+      chooser() { panel_py 'print(" ".join(f"{style}={text.strip()}" for style, text in panel.model_chooser(1) if text.strip() and not style.startswith("cap-")))'; }
+      When call chooser
+      The output should equal "link=Model: tier-top=1 fable pill-high=2 opus tier-mid=3 sonnet tier-light=4 haiku"
+    End
   End
 End

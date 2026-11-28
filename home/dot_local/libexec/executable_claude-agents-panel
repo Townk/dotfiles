@@ -3,7 +3,7 @@
 
 Lists background and interactive sessions grouped by urgency. Tab expands a
 row with live detail, Enter focuses the session's Rex tab or opens one, R
-renames, Ctrl+X stops, N starts a background agent. ~/.config/mux/scripts/
+renames, M changes the model, Ctrl+X stops, N starts a background agent. ~/.config/mux/scripts/
 rex-agents-panel opens it as a floating layer (Cmd+Shift+A).
 
 Where the data comes from:
@@ -19,6 +19,7 @@ shared theme_palette module; the title block and the key hints follow the
 dialog standard in theme-common.zsh and pick-common.zsh.
 """
 
+from datetime import datetime
 import json
 import os
 import re
@@ -183,12 +184,46 @@ def transcript_path(agent, job):
     return os.path.join(CLAUDE, "projects", slug, f"{agent.get('sessionId')}.jsonl")
 
 
+SWITCHED = re.compile(r"<local-command-stdout>Set model to `?([^`<]+?)`? (?:for this session only|and saved)")
+
+
+def model_switch(line):
+    """What one transcript line says /model changed the model to, as (name, ms), or None."""
+    if "Set model to" not in line:
+        return None
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None
+    content = (row.get("message") or {}).get("content")
+    if row.get("type") != "user" or not isinstance(content, str):
+        return None
+    m = SWITCHED.match(content)
+    if not m:
+        return None
+    try:
+        at = datetime.fromisoformat(str(row.get("timestamp")).replace("Z", "+00:00")).timestamp() * 1000
+    except ValueError:
+        at = 0
+    return m.group(1), at
+
+
 def transcript_facts(path):
-    """The last thing the assistant said, and the context size of its last request."""
-    said, tokens, model = "", 0, ""
+    """What the transcript's tail knows: (said, tokens, model, switch).
+
+    said is the last thing the assistant said; tokens and model come from its
+    last request; switch is a /model change made after that request, as
+    (name, ms), or None. A switch is not in any reply until the next turn, so
+    it is the only place the new model shows.
+    """
+    said, tokens, model, switch = "", 0, "", None
     for line in reversed(tail_lines(path)):
         if said and tokens:
             break
+        if not tokens and switch is None:
+            switch = model_switch(line)
+            if switch:
+                continue
         if '"assistant"' not in line:
             continue
         try:
@@ -208,7 +243,7 @@ def transcript_facts(path):
                 if isinstance(part, dict) and part.get("type") == "text" and part.get("text", "").strip():
                     said = one_line(part["text"])
                     break
-    return said, tokens, model
+    return said, tokens, model, switch
 
 
 def rex_map():
@@ -296,7 +331,7 @@ def collect(my_session, my_window):
         busy = a.get("status") == "busy"
         group = "blocked" if blocked else "working" if busy else "idle"
 
-        said, tokens, model = transcript_facts(transcript_path(a, job))
+        said, tokens, model, switch = transcript_facts(transcript_path(a, job))
         bridge = read_json(os.path.join(BRIDGE_DIR, f"{a.get('sessionId')}.json")) or {}
         if bridge.get("ended"):
             bridge = {}
@@ -349,6 +384,9 @@ def collect(my_session, my_window):
         if not a.get("pid"):
             kind_text += ", not running now"
         model_id = bridge.get("model") or model
+        if switch and switch[1] >= (bridge.get("updatedAt") or 0):
+            # Changed with /model since the mod last wrote: the mod only writes on a turn.
+            model_id = switch[0]
         if model_id:
             facts.append(("model", model_id))
         facts.append(("kind", kind_text))
@@ -391,38 +429,199 @@ def open_agent(agent, my_session):
     return None if code == 0 else "Rex could not open a tab"
 
 
+def reach(agent, label):
+    """A pane to type into for this session: (block, temp, error).
+
+    Its own tab when it has one; else a hidden pane attached to it, returned
+    as temp too, for the caller to close.
+    """
+    pane = agent["pane"]
+    if pane:
+        return pane["block"], None, None
+    if agent["kind"] != "background" or not agent["pid"]:
+        return None, None, "It has no tab and is not running, so it cannot be reached from here"
+    made = run_json(["rex", "api", "call", "-s", SELF_BLOCK, "session.new_block", json.dumps({
+        "flavor": "com.superlogical.terminal.shell", "label": label,
+        "options": {"command": ["claude", "attach", agent["id"]], "cwd": agent["cwd"],
+                    "size": {"columns": 120, "rows": 40}},
+    })])
+    temp = (made or {}).get("block_id")
+    if not temp:
+        return None, None, "Could not reach the session"
+    time.sleep(4)  # let the attach draw its prompt
+    return temp, temp, None
+
+
+def prompt_text(text):
+    """What a session's prompt holds, read off its screen; None when no prompt shows."""
+    lines = [line for line in text.splitlines() if line.startswith("❯")]
+    return lines[-1][1:].strip() if lines else None
+
+
+def read_screen(block):
+    return run(["rex", "capture", "--trim", "-b", block])[1]
+
+
+def await_screen(block, wanted, seconds):
+    """Poll the pane until wanted(text) holds. Returns the text, or "" in time."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        text = read_screen(block)
+        if wanted(text):
+            return text
+        time.sleep(0.25)
+    return ""
+
+
+def submit_command(block, command):
+    """Type a slash command at the session's prompt and press Enter. False when it was not sent.
+
+    The prompt may hold a draft the person is writing: typed after it, the
+    command would be sent to the model as part of the draft. So Enter is pressed
+    only once the prompt reads as the command alone; otherwise what was typed
+    is taken back and the draft is left as it was.
+    """
+    run(["rex", "send", "-b", block, command])
+    if await_screen(block, lambda t: prompt_text(t) == command, 2):
+        run(["rex", "send-key", "-b", block, "enter"])
+        return True
+    for _ in command:
+        run(["rex", "send-key", "-b", block, "backspace"])
+    return False
+
+
+DRAFT = "It has something typed at its prompt; nothing was changed"
+
+
 def rename_agent(agent, new_name):
     """Type /rename into the session. Returns a message for the status line."""
     if agent["group"] == "blocked":
         return "It is waiting on a prompt; answer that first, then rename"
-    pane = agent["pane"]
-    temp = None
-    if not pane:
-        if agent["kind"] != "background" or not agent["pid"]:
-            return "It has no tab and is not running, so it cannot be renamed from here"
-        made = run_json(["rex", "api", "call", "-s", SELF_BLOCK, "session.new_block", json.dumps({
-            "flavor": "com.superlogical.terminal.shell", "label": "rename",
-            "options": {"command": ["claude", "attach", agent["id"]], "cwd": agent["cwd"],
-                        "size": {"columns": 120, "rows": 40}},
-        })])
-        temp = (made or {}).get("block_id")
-        if not temp:
-            return "Could not reach the session to rename it"
-        block = temp
-        time.sleep(4)  # let the attach draw its prompt
-    else:
-        block = pane["block"]
-    run(["rex", "send", "-b", block, f"/rename {new_name}"])
-    time.sleep(0.3)
-    run(["rex", "send-key", "-b", block, "enter"])
-    time.sleep(2)
+    block, temp, error = reach(agent, "rename")
+    if error:
+        return error
+    sent = submit_command(block, f"/rename {new_name}")
+    time.sleep(2 if sent else 0)
     if temp:
         run(["rex", "block", "close", temp])
+    if not sent:
+        return DRAFT
     listed = run_json(["claude", "agents", "--json"]) or []
     names = [x.get("name") for x in listed if x.get("sessionId") == agent["key"]]
     if names and names[0] == new_name:
         return f"Renamed to {new_name}"
     return "Sent /rename, but the name has not changed; the session may be busy with a prompt"
+
+
+# ---- changing the model ----
+#
+# `/model NAME` would do it in one line, but it also saves NAME as the default
+# for every new session. Only the picker (`/model` alone) offers "this session
+# only", on its S key, so the panel drives the picker: open it, read where the
+# cursor is, move to the row, press S, and answer the "Switch model?" question
+# that follows when the conversation is cached. Every step reads the screen
+# before the next key, because a key sent to the wrong screen is typed into the
+# conversation or, worse, pressed in the picker (Enter there saves a default).
+
+MODEL_CHOICES = ("fable", "opus", "sonnet", "haiku")
+PICKER_HINT = "s to use this session only"
+PICKER_ROW = re.compile(r"^\s*(❯)?\s*(\d+)\.\s+(.+?)(?:\s{2,}.*)?$")
+
+
+def screen_tail(text, lines=3):
+    """The last few lines of a screen that have something on them, as one string."""
+    return "\n".join([line for line in text.splitlines() if line.strip()][-lines:])
+
+
+def picker_open(text):
+    """Whether the model picker is what the screen ends with."""
+    return PICKER_HINT in screen_tail(text)
+
+
+def picker_rows(text):
+    """The picker's numbered rows, top to bottom, as dicts: name, cursor, current."""
+    lines = text.splitlines()
+    starts = [i for i, line in enumerate(lines) if line.strip() == "Select model"]
+    rows = []
+    for line in lines[starts[-1]:] if starts else []:
+        m = PICKER_ROW.match(line)
+        if m:
+            name = m.group(3).strip()
+            rows.append({"name": name.replace("✔", "").strip(), "cursor": bool(m.group(1)), "current": "✔" in name})
+    return rows
+
+
+def picker_steps(rows, wanted):
+    """How many rows down (negative: up) the cursor is from the row to press S on.
+
+    wanted is a family ("opus") or "current" for the row the session is on now,
+    which is the way out of the picker that changes nothing. None when the
+    picker has no such row or shows no cursor. The "Default" row is never the
+    answer: what it means is the account's to decide.
+    """
+    at = next((i for i, row in enumerate(rows) if row["cursor"]), None)
+    if wanted == "current":
+        to = next((i for i, row in enumerate(rows) if row["current"]), None)
+    else:
+        to = next((i for i, row in enumerate(rows)
+                   if row["name"].lower().startswith(wanted) and not row["name"].lower().startswith("default")), None)
+    if at is None or to is None:
+        return None
+    return to - at
+
+
+def picker_go(block, wanted):
+    """Move the picker's cursor to a row and check it got there. Returns the row's name, or ""."""
+    steps = picker_steps(picker_rows(read_screen(block)), wanted)
+    if steps is None:
+        return ""
+    for _ in range(abs(steps)):
+        run(["rex", "send-key", "-b", block, "down" if steps > 0 else "up"])
+        time.sleep(0.15)
+    text = await_screen(block, lambda t: picker_open(t) and picker_steps(picker_rows(t), wanted) == 0, 3)
+    return next((row["name"] for row in picker_rows(text) if row["cursor"]), "")
+
+
+def picker_leave(block):
+    """Leave the picker with nothing changed: S on the model it is already on."""
+    if picker_go(block, "current"):
+        run(["rex", "send", "-b", block, "s"])
+        return await_screen(block, lambda t: not picker_open(t), 4) != ""
+    return False
+
+
+def set_model(agent, family):
+    """Change one session's model, for that session only. Returns a message for the status line."""
+    if agent["group"] == "blocked":
+        return "It is waiting on a prompt; answer that first, then change the model"
+    block, temp, error = reach(agent, "model")
+    if error:
+        return error
+    try:
+        if picker_open(read_screen(block)):
+            return "Its model picker is already open; finish there first"
+        if not submit_command(block, "/model"):
+            return DRAFT
+        if not await_screen(block, picker_open, 6):
+            return "The model picker did not open; nothing was changed"
+        name = picker_go(block, family)
+        if not name:
+            left = picker_leave(block)
+            return f"It has no {family} model to pick" + ("" if left else "; its model picker was left open")
+        run(["rex", "send", "-b", block, "s"])
+        text = await_screen(block, lambda t: not picker_open(t), 5)
+        if not text:
+            return "The model picker did not answer; look at the session"
+        if "Switch model?" in screen_tail(text, 12):
+            # The conversation is cached for the old model; the first choice is "Yes, switch".
+            run(["rex", "send-key", "-b", block, "enter"])
+            text = await_screen(block, lambda t: "Switch model?" not in screen_tail(t, 12), 5)
+        if f"Set model to {name} for this session only" in screen_tail(text, 12):
+            return f"Now on {name}, for this session only"
+        return f"Asked for {name}, but the session did not confirm it; look at the session"
+    finally:
+        if temp:
+            run(["rex", "block", "close", temp])
 
 
 def kill_agent(agent):
@@ -508,6 +707,16 @@ def pill(tag):
             text_width(label) + 2)
 
 
+def model_chooser(chosen):
+    """The status line while M is choosing: each family with the number that picks it,
+    in its tier colour, the chosen one as a pill."""
+    segs = [("link", "Model: ")]
+    for i, family in enumerate(MODEL_CHOICES):
+        tier, label = MODEL_TIERS[family], f"{i + 1} {family}"
+        segs += pill((tier, label))[0] if i == chosen else [(f"tier-{tier}", f" {label} ")]
+    return segs
+
+
 GLYPH = {"blocked": ("▲", "blocked"), "working": ("●", "working"), "idle": ("○", "dim")}
 GROUP_TITLE = {"blocked": "NEEDS YOU", "working": "WORKING", "idle": "IDLE"}
 NBSP = " "
@@ -574,7 +783,9 @@ class Panel:
         self.loaded = False
         self.selected_key = None
         self.expanded = set()
-        self.mode = "list"  # list | input | confirm
+        self.mode = "list"  # list | input | confirm | choose
+        self.choice = 0
+        self.choose_done = None
         self.input_label = ""
         self.input_text = ""
         self.input_done = None
@@ -741,11 +952,14 @@ class Panel:
         elif self.mode == "confirm":
             status = paint([("warn", self.message)], width)
             rows = [[("Y", "yes"), ("N", "no")]]
+        elif self.mode == "choose":
+            status = paint(model_chooser(self.choice), width)
+            rows = [[("← / →", "choose"), ("1-4", "pick"), ("󰌑", "set"), ("󱊷", "cancel")]]
         else:
             if time.time() > self.message_until:
                 self.message = ""
             status = paint([("ok", self.message)], width)
-            rows = [[("N", "new"), ("R", "rename"), ("󰘴 X", "kill")],
+            rows = [[("N", "new"), ("R", "rename"), ("M", "model"), ("󰘴 X", "kill")],
                     [("↑ / ↓", "move"), ("\U000F0312", "details"), ("󰌑", "open"), ("󱊷", "close")]]
         bottom = [status, paint([], width)] + [paint(segs, width) for segs in hint_lines(rows, inner)]
 
@@ -789,6 +1003,21 @@ class Panel:
                 self.input_text += key
             return False
 
+        if self.mode == "choose":
+            numbers = [str(n) for n in range(1, len(MODEL_CHOICES) + 1)]
+            if key in ("left", "up", "h", "H"):
+                self.choice = (self.choice - 1) % len(MODEL_CHOICES)
+            elif key in ("right", "down", "tab", "l", "L"):
+                self.choice = (self.choice + 1) % len(MODEL_CHOICES)
+            elif key == "enter" or key in numbers:
+                if key != "enter":
+                    self.choice = numbers.index(key)
+                self.mode = "list"
+                self.choose_done(MODEL_CHOICES[self.choice])
+            else:
+                self.mode = "list"
+            return False
+
         if self.mode == "confirm":
             done = self.confirm_done
             self.mode, self.message = "list", ""
@@ -819,6 +1048,12 @@ class Panel:
         elif key == "r":
             self.ask("Rename to:", a["name"], lambda text: (
                 self.say("Renaming…", 30), self.background(lambda: rename_agent(a, text))))
+        elif key == "m":
+            now = (a["model"] or ("", ""))[1].split(" ")[0]
+            self.choice = MODEL_CHOICES.index(now) if now in MODEL_CHOICES else 0
+            self.mode = "choose"
+            self.choose_done = lambda family: (
+                self.say(f"Switching to {family}…", 40), self.background(lambda: set_model(a, family)))
         elif key == "ctrl+x":
             self.mode = "confirm"
             self.message = f"Stop “{clip(a['name'], 22)}”? It keeps its history."
@@ -828,6 +1063,7 @@ class Panel:
 
 KEYS = {
     "\x1b[A": "up", "\x1b[B": "down", "\x1bOA": "up", "\x1bOB": "down",
+    "\x1b[C": "right", "\x1b[D": "left", "\x1bOC": "right", "\x1bOD": "left",
     "\t": "tab", "\x18": "ctrl+x", "\r": "enter", "\n": "enter", "\x7f": "backspace", "\x08": "backspace", "\x1b": "esc",
 }
 
