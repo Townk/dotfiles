@@ -412,6 +412,72 @@ print(panel.recent_sessions("/w/missing", set(), {}, {}))'
 []"
     End
 
+    It 'leaves out sessions claude -p and the SDK started, which claude --resume does not offer'
+      sdk() {
+        panel_py "$RECENT_HARNESS"'d = project("/w/sdk")
+said = lambda text, entry: dict(user(text), entrypoint=entry)
+write(d, uid(1) + ".jsonl", [{"type": "queue-operation"}, said("scripted", "sdk-cli"), ai("Scripted run")], now)
+write(d, uid(2) + ".jsonl", [{"type": "queue-operation"}, said("typed", "cli"), ai("Kept one")], now - 10)
+print([r["name"] for r in panel.recent_sessions("/w/sdk", set(), {}, {})])'
+      }
+      When call sdk
+      The output should equal "['Kept one']"
+    End
+
+    It 'lists a stopped session with nothing to reopen once, by when it started, so it can be removed'
+      lost() {
+        panel_py "$RECENT_HARNESS"'d = project("/w/lost")
+for n, ago in ((1, 100), (2, 300), (3, 500)):
+    write(d, uid(n) + ".jsonl", [user(f"task {n}")], now - ago)
+bg = lambda n, ago, **kw: dict({"sessionId": uid(n), "kind": "background", "cwd": "/w/lost",
+                                "startedAt": (now - ago) * 1000}, **kw)
+listed = {uid(1): bg(1, 900, id="has1"), uid(7): bg(7, 200, id="lost7", name="stopped early"),
+          uid(8): bg(8, 10, id="away8", cwd="/elsewhere"), uid(9): bg(9, 50, id="lost9")}
+rows = panel.recent_sessions("/w/lost", set(), listed, {})
+print([(r["name"], r["id"], r["lost"]) for r in rows])
+r = rows[2]
+print(r["group"], r["kind"], r["key"] == uid(7), r["sub"], r["model"], r["age"], r["facts"])
+print(panel.open_refusal(r))'
+      }
+      When call lost
+      The output should equal "[('lost9', 'lost9', True), ('task 1', 'has1', False), ('stopped early', 'lost7', True), ('task 2', None, False), ('task 3', None, False)]
+recent recent True stopped, nothing to reopen · /w/lost None 3m [('folder', '/w/lost'), ('kind', 'Background session, not running now')]
+Nothing to reopen; 󰘴 X removes it"
+    End
+
+    It 'refuses Enter on a stopped session with nothing to reopen, and removes it after a confirm'
+      lost_keys() {
+        panel_py "$PANEL_HARNESS"'row = {"key": "s7", "id": "lost7", "pid": None, "kind": "recent", "name": "stopped early",
+       "group": "recent", "pane": None, "lost": True, "model": None}
+p.agents, p.selected_key = [row], "s7"
+answer(0, "yes")
+print(p.on_key("enter"), p.message)
+p.on_key("ctrl+x"); settle()
+print(asked[-1][1], did)'
+      }
+      When call lost_keys
+      The output should equal "False Nothing to reopen; 󰘴 X removes it
+('Remove “stopped early” from the list?',) [('kill', 'lost7')]"
+    End
+
+    It 'says no agents are running above RECENT when nothing is running'
+      empty() {
+        panel_py 'import re, threading
+p = panel.Panel.__new__(panel.Panel)
+p.loaded, p.expanded, p.selected_key = True, set(), "s1"
+p.agents = [{"key": "s1", "id": None, "pid": None, "kind": "recent", "name": "fix the build", "group": "recent",
+             "pane": None, "where": "", "where_kind": "none", "age": "2h", "model": None,
+             "sub": "not running · /w", "facts": [], "lost": False}]
+lines, at, height = p.body_lines(70)
+text = [" ".join(re.sub(r"\x1b\[[0-9;]*m", "", line).split()) for line in lines]
+print([t for t in text if t])
+print(text[at].startswith("○ fix the build"), height)'
+      }
+      When call empty
+      The output should equal "['No agents running', 'Any claude you start in a tab shows up here.', 'N starts a background agent', 'RECENT', '○ fix the build 2h ▸', 'not running · /w']
+True 2"
+    End
+
     It 'keeps only running sessions live; a listed one that is not running joins RECENT after IDLE'
       collected() {
         panel_py "$RECENT_HARNESS"'d = project("/w/c")

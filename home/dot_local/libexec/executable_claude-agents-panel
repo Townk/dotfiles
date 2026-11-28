@@ -277,16 +277,20 @@ def typed_text(row):
 
 
 def scan_transcript(path):
-    """A whole transcript's titles: (its own title, the one claude gave it, the first thing typed).
+    """A whole transcript's titles and origin: (its own title, the one claude gave
+    it, the first thing typed, entrypoint).
 
-    The title rows are appended as the conversation goes, so the whole file is
-    read, MBs at times: the caller caches the answer.
+    entrypoint is that of the first row that names one: "cli" for a session
+    started in a terminal, "sdk-cli" for `claude -p` and the SDK. The title
+    rows are appended as the conversation goes, so the whole file is read, MBs
+    at times: the caller caches the answer.
     """
-    custom, ai, first = "", "", ""
+    custom, ai, first, entrypoint = "", "", "", ""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
             for line in f:
-                if not ('"custom-title"' in line or '"ai-title"' in line or (not first and '"user"' in line)):
+                if not ('"custom-title"' in line or '"ai-title"' in line or (not first and '"user"' in line)
+                        or (not entrypoint and '"entrypoint"' in line)):
                     continue
                 try:
                     row = json.loads(line)
@@ -294,6 +298,8 @@ def scan_transcript(path):
                     continue
                 if not isinstance(row, dict):
                     continue
+                if not entrypoint and row.get("entrypoint"):
+                    entrypoint = str(row["entrypoint"])
                 kind = row.get("type")
                 if kind == "custom-title" and row.get("customTitle"):
                     custom = one_line(row["customTitle"])
@@ -303,14 +309,15 @@ def scan_transcript(path):
                     first = typed_text(row)
     except OSError:
         pass
-    return custom, ai, first
+    return custom, ai, first, entrypoint
 
 
 def transcript_entry(path, cache):
     """What the panel shows of a transcript that is not running, cached by (path, mtime).
 
-    A dict: title ("" when the person never typed anything: no conversation to
-    reopen), said, model, mtime. The cache keeps one entry per path.
+    A dict: title ("" when there is nothing `claude --resume` would reopen: the
+    person never typed anything, or claude -p / the SDK started it), said,
+    model, mtime. The cache keeps one entry per path.
     """
     try:
         mtime = os.path.getmtime(path)
@@ -320,9 +327,10 @@ def transcript_entry(path, cache):
     if entry is None:
         for stale in [k for k in cache if k[0] == path]:
             del cache[stale]
-        custom, ai, first = scan_transcript(path)
+        custom, ai, first, entrypoint = scan_transcript(path)
         said, _, model, switch = transcript_facts(path)
-        entry = {"title": (custom or ai or first) if first else "", "said": said,
+        resumable = first and entrypoint != "sdk-cli"
+        entry = {"title": (custom or ai or first) if resumable else "", "said": said,
                  "model": switch[0] if switch else model, "mtime": mtime}
         cache[(path, mtime)] = entry
     return entry
@@ -330,7 +338,7 @@ def transcript_entry(path, cache):
 
 def session_title(path, cache):
     """A session's title: its own, else the one claude gave it, else the first thing
-    typed, one-lined. "" when nothing was ever typed."""
+    typed, one-lined. "" when it is not one to reopen (transcript_entry)."""
     return transcript_entry(path, cache)["title"]
 
 
@@ -342,13 +350,15 @@ def recent_sessions(start_cwd, live_ids, listed, cache, limit=5):
 
     Only top-level <session id>.jsonl transcripts count: a subagent's sit in
     a folder of their own. listed maps a session id to its `claude agents` row,
-    for the ones it still lists: those can be removed from that list.
+    for the ones it still lists: those can be removed from that list. One of
+    the start folder's that stopped before its first reply has no transcript
+    (it is lost): it is listed too, by when it started, so it can be removed.
     """
     folder = os.path.join(CLAUDE, "projects", project_slug(start_cwd))
     try:
         names = [n for n in os.listdir(folder) if SESSION_FILE.fullmatch(n)]
     except OSError:
-        return []
+        names = []
     found = []
     for name in names:
         path = os.path.join(folder, name)
@@ -357,11 +367,25 @@ def recent_sessions(start_cwd, live_ids, listed, cache, limit=5):
                 found.append((os.path.getmtime(path), name[:-6], path))
         except OSError:
             continue
+    for sid, a in listed.items():
+        job = read_json(os.path.join(CLAUDE, "jobs", a["id"], "state.json")) if a.get("id") else None
+        if a.get("cwd") == start_cwd and unwakeable(a, os.path.exists(transcript_path(a, job))):
+            found.append(((a.get("startedAt") or 0) / 1000, sid, None))
     rows = []
-    for _, sid, path in sorted(found, reverse=True):
+    for when, sid, path in sorted(found, key=lambda f: f[0], reverse=True):
         if len(rows) >= limit:
             break
         if sid in live_ids:
+            continue
+        if path is None:
+            a = listed[sid]
+            rows.append({
+                "key": sid, "id": a.get("id"), "pid": None, "kind": "recent",
+                "name": a.get("name") or a.get("id") or "claude", "cwd": start_cwd, "group": "recent",
+                "model": None, "pane": None, "where": "", "where_kind": "none", "age": age(when * 1000),
+                "sub": f"stopped, nothing to reopen · {short_dir(start_cwd)}", "lost": True,
+                "facts": [("folder", short_dir(start_cwd)), ("kind", "Background session, not running now")],
+            })
             continue
         entry = transcript_entry(path, cache)
         if not entry["title"]:
@@ -548,8 +572,6 @@ def collect(my_session, my_window, start_cwd, cache):
             window = 1_000_000 if tokens > 200_000 or "1m" in model.lower() else 200_000
             facts.append(("context", (tokens, window), "bar"))
         kind_text = "Background session" if a.get("kind") == "background" else "Started with plain claude"
-        if not a.get("pid"):
-            kind_text += ", not running now"
         model_id = bridge.get("model") or model
         if switch and switch[1] >= (bridge.get("updatedAt") or 0):
             # Changed with /model since the mod last wrote: the mod only writes on a turn.
@@ -559,12 +581,7 @@ def collect(my_session, my_window, start_cwd, cache):
         facts.append(("kind", kind_text))
         facts.append(("folder", short_dir(a.get("cwd"))))
 
-        # A background session that is not running is woken from its transcript.
-        # One stopped before its first reply has none: claude can only remove it.
-        lost = unwakeable(a, os.path.exists(transcript_path(a, job)))
-        if lost:
-            group, sub = "idle", "stopped, nothing to reopen"
-        elif group == "blocked":
+        if group == "blocked":
             sub = "waiting for you"
         elif group == "working":
             sub = now or "working"
@@ -575,7 +592,7 @@ def collect(my_session, my_window, start_cwd, cache):
             "name": a.get("name") or a.get("id") or "claude", "cwd": a.get("cwd") or HOME,
             "group": group, "model": model_tag(model_id), "pane": pane, "where": where, "where_kind": where_kind,
             "age": age(a.get("startedAt")), "sub": f"{sub} · {short_dir(a.get('cwd'))}", "facts": facts,
-            "lost": lost,
+            "lost": False,
         })
     order = {"blocked": 0, "working": 1, "idle": 2}
     agents.sort(key=lambda x: order[x["group"]])
@@ -687,8 +704,8 @@ def reach(agent, label):
     pane = agent["pane"]
     if pane:
         return pane["block"], None, None
-    if agent["kind"] != "background" or not agent["pid"]:
-        return None, None, "It has no tab and is not running, so it cannot be reached from here"
+    if agent["kind"] != "background":
+        return None, None, "It runs outside Rex, so it cannot be reached from here"
     made = run_json(["rex", "api", "call", "-s", SELF_BLOCK, "session.new_block", json.dumps({
         "flavor": "com.superlogical.terminal.shell", "label": label,
         "options": {"command": ["claude", "attach", agent["id"]], "cwd": agent["cwd"],
@@ -874,7 +891,7 @@ def set_model(agent, family):
 
 
 def kill_agent(agent):
-    if agent["kind"] in ("background", "recent") and agent["id"] and not agent["pid"]:
+    if agent["kind"] == "recent":
         # Not running: nothing to stop, only an entry to take off the list.
         code, _ = run(["claude", "rm", agent["id"]], timeout=20)
         return "Removed from the list" if code == 0 else "claude rm would not remove it; try it in a terminal"
@@ -1139,13 +1156,16 @@ class Panel:
         inner = width - 2 * INSET
         if not self.loaded:
             return [paint([("dim", " Loading…")], width)], 0, 1
-        if not self.agents:
+        last_group = None
+        if not any(a["group"] != "recent" for a in self.agents):
+            # Nothing running: say so, above the folder's RECENT ones if it has any.
             lines.append(paint([], width))
             lines.append(paint([("bold", " No agents running")], width))
             lines.append(paint([("dim", " Any claude you start in a tab shows up here.")], width))
             lines.append(paint([("key", " N"), ("hint", NBSP + "starts a background agent")], width))
-            return lines, 0, 1
-        last_group = None
+            if not self.agents:
+                return lines, 0, 1
+            last_group = "none running"
         for a in self.agents:
             if a["group"] != last_group:
                 if last_group is not None:
@@ -1321,7 +1341,7 @@ class Panel:
         if a["kind"] == "recent" and not a["id"]:
             self.say("Only a listed session can be removed")
             return
-        running = a["pid"] or a["kind"] not in ("background", "recent")
+        running = a["kind"] != "recent"
         question = (f"Stop “{clip(a['name'], 22)}”? It keeps its history." if running
                     else f"Remove “{clip(a['name'], 22)}” from the list?")
 
