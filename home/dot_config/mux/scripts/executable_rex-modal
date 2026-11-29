@@ -102,6 +102,12 @@ snap_remember() {
   return 0
 }
 
+# How many halvings the snap searches take between the two heights (or
+# widths) a cell apart: 5 leaves at most 1/32 of a cell — a pixel or two —
+# of slack at the bottom (right), against a quarter of a cell for 2. The
+# extra probes are paid only when a geometry is not cached yet.
+snap_steps=${MUX_REX_MODAL_SNAP_STEPS:-5}
+
 # snap_to_rows — trim the layer to a whole number of rows.
 #
 # A layer's height is a fraction of the window, so its last row is usually a
@@ -201,7 +207,7 @@ snap_to_rows() {
     set_h $hi >/dev/null
     return 0
   fi
-  for i in 1 2; do
+  for i in {1..$snap_steps}; do
     mid=$(( (lo + hi) / 2 ))
     now="$(set_h $mid)" || break
     print -r -- "bisect h=$mid rows=$now" >>"$log"
@@ -210,6 +216,77 @@ snap_to_rows() {
   # Settle on the smallest height known to hold every row, and remember it.
   now="$(set_h $hi)"
   print -r -- "final h=$hi rows=$now" >>"$log"
+  [[ "$now" == "$want" ]] && snap_remember "$key" "$hi"
+  return 0
+}
+
+# snap_to_cols — snap_to_rows for the width: trim the layer to the smallest
+# width that still holds the columns it came with, so the partial column at
+# its right edge goes too. With no border of its own (a troupe --no-frame
+# dialog), the target's content meets the layer's edges, and that partial
+# column read as a wider gap on the right than on the left. Same search,
+# same cache (keys prefixed "w"), same $MUX_REX_MODAL_SNAP switch; keeps the
+# layer's centre.
+snap_to_cols() {
+  [[ "${MUX_REX_MODAL_SNAP:-1}" != 0 && -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 0
+  local log="${MUX_REX_MODAL_SNAP_LOG:-/dev/null}"
+  local size i
+  size="$(mux::await_tty_size --stable 20 0.03)" || return 0
+  local rows="${size%% *}" cols="${size##* }"
+  [[ "$rows" == <-> && "$cols" == <-> ]] && (( cols > 2 )) || return 0
+
+  local layer
+  layer="$(_mux_rx_float_of "$REX_BLOCK" "$REX_BLOCK")" || return 0
+  local -a l=(${=layer})
+  (( ${#l} == 5 )) || return 0
+  local id="${l[1]}"
+  local -F x="${l[2]}" y="${l[3]}" w="${l[4]}" h="${l[5]}"
+  print -r -- "start-w rows=$rows cols=$cols bounds=$x,$y,$w,$h" >>"$log"
+
+  # set_w <width> — resize around the same centre, then report the columns.
+  set_w() {
+    _mux_rx_run api call -s "$REX_BLOCK" session.resize_layer \
+      "$(printf '{"layer_id":"%s","bounds":[%.5f,%.5f,%.5f,%.5f]}' "$id" $(( x + (w - $1) / 2 )) "$y" "$1" "$h")" \
+      >/dev/null 2>&1 || return 1
+    local now
+    sleep 0.08
+    now="$(mux::await_tty_size --stable 5 0.04)" || return 1
+    print -r -- "${now##* }"
+  }
+
+  local -i want=$cols
+  local key="w$(snap_key "$want" "$rows" "$cols" "$w")" now="$cols" known=""
+  known="$(snap_known "$key")"
+  if [[ -n "$known" ]]; then
+    now="$(set_w $known)" || return 0
+    print -r -- "cached w=$known cols=$now" >>"$log"
+    [[ "$now" == "$want" ]] && return 0
+    now="$(set_w $w)" || return 0
+  fi
+
+  # w holds `cols` columns. Walk lo down a column at a time until it holds
+  # fewer, then bisect between the two.
+  local -F hi=$w lo=$w step=$(( w / cols )) mid
+  for i in 1 2 3; do
+    lo=$(( lo - step ))
+    (( lo > 0 )) || return 0
+    now="$(set_w $lo)" || return 0
+    print -r -- "walk-w w=$lo cols=$now" >>"$log"
+    (( now < want )) && break
+    hi=$lo
+  done
+  if (( now >= want )); then
+    set_w $hi >/dev/null
+    return 0
+  fi
+  for i in {1..$snap_steps}; do
+    mid=$(( (lo + hi) / 2 ))
+    now="$(set_w $mid)" || break
+    print -r -- "bisect-w w=$mid cols=$now" >>"$log"
+    if (( now >= want )); then hi=$mid; else lo=$mid; fi
+  done
+  now="$(set_w $hi)"
+  print -r -- "final-w w=$hi cols=$now" >>"$log"
   [[ "$now" == "$want" ]] && snap_remember "$key" "$hi"
   return 0
 }
@@ -373,6 +450,7 @@ fi
 
 # Best effort: under `set -e` nothing in here may end the modal.
 snap_to_rows || true
+snap_to_cols || true
 
 if (( no_chrome )); then
   # "fzf owns the box": hand the title to the target; draw nothing.
