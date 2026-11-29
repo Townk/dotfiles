@@ -1027,8 +1027,14 @@ def load_theme():
             return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
         return palette[slot]
 
+    canvas, bg = pick(ui.get("dialog_bg"), "MANTLE"), pick(ui.get("bg"), "BASE")
     return {
-        "canvas": pick(ui.get("dialog_bg"), "MANTLE"), "title": pick(ui.get("title"), "MAUVE"),
+        "canvas": canvas, "bg": bg,
+        # Under one of its own dialogs the panel steps back: the dialog is the
+        # same canvas, so the panel takes the colour halfway to the pane
+        # background until the dialog closes.
+        "canvas-under": tuple((c + b + 1) // 2 for c, b in zip(canvas, bg)),
+        "title": pick(ui.get("title"), "MAUVE"),
         "rule": pick(ui.get("separator"), "SURFACE0"), "key": pick(ui.get("key"), "WHITE"),
         "hint": pick(ui.get("hint"), "OVERLAY1"), "text": pick(ui.get("fg"), "TEXT"),
         "dim": palette["SUBTEXT0"], "accent": pick(ui.get("accent"), "MAUVE"),
@@ -1052,7 +1058,12 @@ RESET = "\x1b[0m"
 FG = {name: f"\x1b[22;38;2;{rgb(value)}m" for name, value in THEME.items()}
 FG["bold"] = f"\x1b[1;38;2;{rgb(THEME['text'])}m"
 FG["title"] = f"\x1b[1;38;2;{rgb(THEME['title'])}m"
-BG = {name: f"\x1b[48;2;{rgb(THEME[name])}m" for name in ("canvas", "select", "box")}
+BG = {name: f"\x1b[48;2;{rgb(THEME[name])}m" for name in ("canvas", "canvas-under", "select", "box")}
+
+
+def under_dialog(lines):
+    """The frame as drawn under a dialog: its canvas swapped for canvas-under."""
+    return [line.replace(BG["canvas"], BG["canvas-under"]) for line in lines]
 # A pill is three segments: a left cap, the label on the tier's colour, a right
 # cap. The caps are the powerline half-circles, drawn in the tier's colour.
 PILL_LEFT, PILL_RIGHT = "\ue0b6", "\ue0b4"
@@ -1335,6 +1346,8 @@ class Panel:
         shown += [paint([], width)] * (room - len(shown))
 
         frame = top + shown + bottom
+        if self.mode == "dialog":
+            frame = under_dialog(frame)
         sys.stdout.write("\x1b[H" + "\r\n".join(frame[:height]))
         sys.stdout.flush()
 
@@ -1357,6 +1370,7 @@ class Panel:
         says so. closed() runs once the float is down, whatever came of it.
         """
         self.mode = "dialog"
+        self.dirty.set()  # redraw now, stepped back under the dialog
 
         def work():
             try:

@@ -379,6 +379,21 @@ p.mode = "dialog"; print(p.on_key("esc"), p.on_key("n"), asked[-1:] == asked[:1]
 False False True"
     End
 
+    # The panel's canvas is the dialog canvas: a dialog over it would not
+    # stand out, so the panel steps back, halfway to the pane background.
+    It 'dims its canvas under a dialog, halfway to the pane background'
+      dimmed() {
+        panel_py 'c, b, u = panel.THEME["canvas"], panel.THEME["bg"], panel.THEME["canvas-under"]
+print(u == tuple((x + y + 1) // 2 for x, y in zip(c, b)), u != c)
+line = panel.paint([("text", "hi")], 10)
+d = panel.under_dialog([line])[0]
+print(panel.BG["canvas"] in line, panel.BG["canvas"] in d, panel.BG["canvas-under"] in d)'
+      }
+      When call dimmed
+      The output should equal "True True
+True False True"
+    End
+
     It 'asks with no stdin, refusing when the shim has no float'
       floats() {
         spec_sandbox
