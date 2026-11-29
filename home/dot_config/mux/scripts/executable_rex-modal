@@ -132,9 +132,17 @@ snap_to_rows() {
   # A window's first search: measure a second, shorter height too, so the
   # model has its two points and no later float here searches at all; then
   # one step back to the asked-for rows (band included).
-  if snap_calibrate r 3; then snap_by_model r "$snap_want" && return 0; fi
+  if snap_calibrate r 3; then
+    snap_by_model r "$snap_want" && return 0
+  elif [[ -n "${snap_calibrated:-}" ]]; then
+    snap_rows_min "$snap_want" || true
+  fi
   snap_band
 }
+
+# snap_calibrated: set once a calibration search has resized the layer, so a
+# failed one is undone.
+snap_calibrated=""
 
 # snap_calibrate AXIS DELTA — when the window's model for AXIS still lacks a
 # second point, search the smallest size holding DELTA fewer cells than the
@@ -147,6 +155,7 @@ snap_calibrate() {
   [[ "$n" == <-> ]] && (( n - $2 > 2 )) || return 1
   gk="$(_mux_rx_geom_key 2>/dev/null)" || return 1
   _mux_rx_geom_size "$gk" "$axis" 10 >/dev/null && return 1
+  snap_calibrated=1
   if [[ "$axis" == r ]]; then snap_rows_min $(( n - $2 )); else snap_cols_min $(( n - $2 )); fi
   _mux_rx_geom_size "$gk" "$axis" 10 >/dev/null
 }
@@ -349,7 +358,12 @@ snap_rows_min() {
 snap_to_cols() {
   snap_by_model c && return 0
   snap_cols_min || true
-  if snap_calibrate c 8; then snap_by_model c "$snap_want"; fi
+  if snap_calibrate c 8; then
+    snap_by_model c "$snap_want"
+  elif [[ -n "${snap_calibrated:-}" ]]; then
+    # The calibration ran and failed: back to the columns asked for.
+    snap_cols_min "$snap_want"
+  fi
   return 0
 }
 
@@ -394,7 +408,7 @@ snap_cols_min() {
   # w holds `cols` columns. Walk lo down a column at a time until it holds
   # fewer, then bisect between the two.
   local -F hi=$w lo=$w step=$(( w / cols )) mid
-  for i in 1 2 3; do
+  for i in {1..$(( 3 + (now > want ? now - want : 0) ))}; do
     lo=$(( lo - step ))
     (( lo > 0 )) || return 0
     now="$(set_w $lo)" || return 0
