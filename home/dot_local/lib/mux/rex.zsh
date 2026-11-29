@@ -357,8 +357,69 @@ _mux_rx_fraction() {
   }'
 }
 
+# --- layer geometry model -----------------------------------------------------
+# A layer's size is a fraction of its window, and Rex reports no pixels. But
+# the smallest height that holds N rows is linear in N — N rows of r each,
+# plus c for the inset Rex frames a layer's grid with — and the same goes for
+# columns. rex-modal's searches find those smallest sizes; each one found is
+# recorded here as a point, per window size (its cells, "<cols>x<rows>") and
+# axis ("r" rows / "c" columns). Two points of different N give r and c, and
+# from then on any size in that window is computed in one step: a layer opens
+# at its final size and a re-fit lands exactly, with no search — which, Rex
+# animating every resize, showed as the layer "dancing" before it drew.
+# File: $XDG_CACHE_HOME/mux/rex-geom, lines "<window> <axis> <n> <fraction>".
+
+# _mux_rx_geom_file — where the points live ($MUX_REX_GEOM_FILE: tests).
+_mux_rx_geom_file() { print -r -- "${MUX_REX_GEOM_FILE:-${XDG_CACHE_HOME:-$HOME/.cache}/mux/rex-geom}"; }
+
+# _mux_rx_geom_key [view] — the window's size in cells, "<cols>x<rows>".
+_mux_rx_geom_key() {
+  local cells
+  cells="$(_mux_rx_window_cells "${1:-}" 2>/dev/null)" || return 1
+  [[ "$cells" == <->" "<-> ]] || return 1
+  print -r -- "${cells%% *}x${cells##* }"
+}
+
+# _mux_rx_geom_add <window> <axis> <n> <fraction> — record that <fraction>
+# is the smallest size holding <n> cells on <axis> (replacing an older point
+# for the same n; at most 6 per window and axis are kept).
+_mux_rx_geom_add() {
+  [[ -n "$1" && "$2" == [rc] && "$3" == <-> && "$4" == <->.<-> ]] || return 1
+  local f="$(_mux_rx_geom_file)"
+  mkdir -p "${f:h}" 2>/dev/null
+  [[ -e "$f" ]] || : >"$f" 2>/dev/null || return 1
+  awk -v k="$1" -v a="$2" -v n="$3" -v v="$4" '
+    !($1 == k && $2 == a && $3 == n) { line[++m] = $0; if ($1 == k && $2 == a) mine[m] = 1 }
+    END {
+      kept = 0
+      for (i = m; i >= 1; i--) if (mine[i] && ++kept > 5) drop[i] = 1
+      for (i = 1; i <= m; i++) if (!drop[i]) print line[i]
+      printf "%s %s %d %.5f\n", k, a, n, v
+    }' "$f" 2>/dev/null >"$f.$$" && mv -f "$f.$$" "$f" 2>/dev/null
+}
+
+# _mux_rx_geom_size <window> <axis> <n> [extra] — the fraction that holds <n>
+# cells plus <extra> of a cell (default 0.06: just past the edge of the
+# n-th, so a rounding error cannot lose it; a dialog's bottom band adds 0.5
+# more). Fails without two points of different n for that window and axis.
+# The two furthest apart give r and c: the widest spread, the least error.
+_mux_rx_geom_size() {
+  [[ -n "$1" && "$2" == [rc] && "$3" == <-> ]] || return 1
+  awk -v k="$1" -v a="$2" -v n="$3" -v x="${4:-0.06}" '
+    $1 == k && $2 == a { if (!seen || $3 < lo) { lo = $3; flo = $4 } if (!seen || $3 > hi) { hi = $3; fhi = $4 } seen = 1 }
+    END {
+      if (!seen || hi == lo) exit 1
+      r = (fhi - flo) / (hi - lo); c = flo - lo * r
+      v = n * r + c + x * r
+      if (r <= 0 || v <= 0 || v > 1) exit 1
+      printf "%.5f\n", v
+    }' "$(_mux_rx_geom_file)" 2>/dev/null
+}
+
 # _mux_rx_layer <w> <h> <title> <cwd> <session> -- <cmd...> — a centered
 # floating layer running <cmd> (or a shell). Prints the new block id.
+# $_MUX_RX_LAYER_BAND (a fraction of a row) is added under the last row
+# when the height comes from the geometry model (rex-modal's snap_band).
 # $_MUX_RX_LAYER_INTERACTIVE=1 runs <cmd> through an INTERACTIVE shell (the
 # block option behind `rex run --interactive`), for a caller whose command
 # expects what ~/.zshrc sets up. $_MUX_RX_LAYER_FOCUS=0 creates the layer
@@ -374,9 +435,14 @@ _mux_rx_layer() {
   if [[ "$w" != *% || "$h" != *% ]]; then
     cells="$(_mux_rx_window_cells 2>/dev/null)" && { cw="${cells%% *}"; ch="${cells##* }"; }
   fi
-  local fw fh
-  fw="$(_mux_rx_fraction "$w" "$cw")"
-  fh="$(_mux_rx_fraction "$h" "$ch")"
+  local fw fh gk=""
+  # A size in cells is computed from the window's geometry model when it
+  # has one (exact, see above), else estimated from its cells.
+  [[ -n "$cells" ]] && gk="${cw}x${ch}"
+  [[ "$w" == <-> && -n "$gk" ]] && fw="$(_mux_rx_geom_size "$gk" c "$w")"
+  [[ "$h" == <-> && -n "$gk" ]] && fh="$(_mux_rx_geom_size "$gk" r "$h" $(( 0.06 + ${_MUX_RX_LAYER_BAND:-0} )))"
+  [[ -n "$fw" ]] || fw="$(_mux_rx_fraction "$w" "$cw")"
+  [[ -n "$fh" ]] || fh="$(_mux_rx_fraction "$h" "$ch")"
 
   local req
   req="$(jq -cn --arg fw "$fw" --arg fh "$fh" --arg title "$title" --arg cwd "$cwd" \
@@ -736,8 +802,9 @@ _mux_rx_float() {
 
   # MUX_REX_MODAL_BAND: half a row left under the hint — see rex-modal's
   # snap_band — so the gap below matches the blank row above the title.
-  block="$(_mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" --env INPUT_NO_FRAME=1 \
-    --env "MUX_REX_MODAL_BAND=${MUX_REX_DIALOG_BAND:-0.5}" "$pane_w" "$_measured_h" "$title" -- \
+  local band="${MUX_REX_DIALOG_BAND:-0.5}"
+  block="$(_MUX_RX_LAYER_BAND=$band _mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" --env INPUT_NO_FRAME=1 \
+    --env "MUX_REX_MODAL_BAND=$band" "$pane_w" "$_measured_h" "$title" -- \
     "${modal_args[@]}" -- "$widget" --type "$type" -- "${wargs[@]}")"
   if [[ -z "$block" ]]; then
     # No layer: ask inline, as outside a multiplexer, and return ITS status.

@@ -127,8 +127,81 @@ snap_steps=${MUX_REX_MODAL_SNAP_STEPS:-5}
 # fit_to_rows instead, in one step: its target is on screen, and every probe
 # here would be an animation the user sees.)
 snap_to_rows() {
+  snap_by_model r && return 0
   snap_rows_min || true
+  # A window's first search: measure a second, shorter height too, so the
+  # model has its two points and no later float here searches at all; then
+  # one step back to the asked-for rows (band included).
+  if snap_calibrate r 3; then snap_by_model r "$snap_want" && return 0; fi
   snap_band
+}
+
+# snap_calibrate AXIS DELTA — when the window's model for AXIS still lacks a
+# second point, search the smallest size holding DELTA fewer cells than the
+# layer has now (recording it). Succeeds when the model exists afterwards.
+snap_calibrate() {
+  local axis="$1" gk size n
+  [[ "${MUX_REX_MODAL_SNAP:-1}" != 0 && -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 1
+  size="$(mux::tty_size)" || return 1
+  [[ "$axis" == r ]] && n=${size%% *} || n=${size##* }
+  [[ "$n" == <-> ]] && (( n - $2 > 2 )) || return 1
+  gk="$(_mux_rx_geom_key 2>/dev/null)" || return 1
+  _mux_rx_geom_size "$gk" "$axis" 10 >/dev/null && return 1
+  if [[ "$axis" == r ]]; then snap_rows_min $(( n - $2 )); else snap_cols_min $(( n - $2 )); fi
+  _mux_rx_geom_size "$gk" "$axis" 10 >/dev/null
+}
+
+# snap_by_model AXIS [WANT] — size the layer from the window's geometry model (see
+# the rex.zsh section "layer geometry model"), in one step: nothing to do when
+# it opened from the model, one resize otherwise. AXIS r: the rows the caller
+# asked for ($MUX_REX_MODAL_ROWS, else the ones it has) plus the bottom band;
+# c: the columns it has. Fails when the window has no model yet, or when the
+# model misses (the window changed under the same cells): the search runs
+# then, and its answer goes into the model.
+snap_by_model() {
+  [[ "${MUX_REX_MODAL_SNAP:-1}" != 0 && -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 1
+  local axis="$1" log="${MUX_REX_MODAL_SNAP_LOG:-/dev/null}" size view layer gk target
+  size="$(mux::await_tty_size --stable 20 0.03)" || return 1
+  local rows="${size%% *}" cols="${size##* }"
+  [[ "$rows" == <-> && "$cols" == <-> ]] && (( rows > 2 && cols > 2 )) || return 1
+  view="$(_mux_rx_view "$REX_BLOCK")" || return 1
+  gk="$(_mux_rx_geom_key "$view")" || return 1
+  local -i want have
+  local -F extra=0.06
+  if [[ "$axis" == r ]]; then
+    have=$rows want=$rows
+    [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )) && want=$MUX_REX_MODAL_ROWS
+    local -F band="${MUX_REX_MODAL_BAND:-0}"
+    (( band > 0 && band < 1 )) && extra=$(( extra + band ))
+  else
+    have=$cols want=$cols
+  fi
+  # The first call records what it settled on as the size to keep, for the
+  # step back after a calibration (which leaves the layer smaller).
+  [[ "${2:-}" == <-> ]] && want=$2
+  snap_want=$want
+  target="$(_mux_rx_geom_size "$gk" "$axis" "$want" "$extra")" || return 1
+  layer="$(_mux_rx_float_of "$REX_BLOCK" "$REX_BLOCK" "$view")" || return 1
+  local -a l=(${=layer})
+  (( ${#l} == 5 )) || return 1
+  local -F x="${l[2]}" y="${l[3]}" w="${l[4]}" h="${l[5]}" t=$target cur
+  [[ "$axis" == r ]] && cur=$h || cur=$w
+  print -r -- "model $axis window=$gk want=$want have=$have at=$cur target=$t" >>"$log"
+  # Opened from the model: already there.
+  (( have == want && (cur - t) * (cur - t) < 0.000004 )) && return 0
+  local bounds
+  if [[ "$axis" == r ]]; then
+    bounds="$(printf '[%.5f,%.5f,%.5f,%.5f]' "$x" "$y" "$w" "$t")"
+  else
+    bounds="$(printf '[%.5f,%.5f,%.5f,%.5f]' $(( x + (w - t) / 2 )) "$y" "$t" "$h")"
+  fi
+  _mux_rx_run api call -s "$REX_BLOCK" session.resize_layer \
+    "{\"layer_id\":\"${l[1]}\",\"bounds\":$bounds}" >/dev/null 2>&1 || return 1
+  sleep 0.08
+  size="$(mux::await_tty_size --stable 5 0.04)" || return 1
+  [[ "$axis" == r ]] && have=${size%% *} || have=${size##* }
+  print -r -- "model $axis landed=$have" >>"$log"
+  (( have == want ))
 }
 
 # snap_band — leave $MUX_REX_MODAL_BAND (a fraction of a row, 0 by default)
@@ -209,7 +282,9 @@ snap_rows_min() {
   # short or a row over; a box drawn for exactly N rows then loses its top
   # border, or sits above a blank line.
   local -i want=$rows
-  if [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )); then
+  if [[ "${1:-}" == <-> ]] && (( $1 > 2 )); then
+    want=$1
+  elif [[ "${MUX_REX_MODAL_ROWS:-}" == <-> ]] && (( MUX_REX_MODAL_ROWS > 2 )); then
     want=$MUX_REX_MODAL_ROWS
   fi
 
@@ -219,7 +294,7 @@ snap_rows_min() {
   if [[ -n "$known" ]]; then
     now="$(set_h $known)" || return 0
     print -r -- "cached h=$known rows=$now" >>"$log"
-    [[ "$now" == "$want" ]] && return 0
+    [[ "$now" == "$want" ]] && { _mux_rx_geom_add "$(_mux_rx_geom_key)" r "$want" "$known"; return 0; }
     # The window changed under the same geometry: forget it and search.
     now="$(set_h $h)" || return 0
   fi
@@ -260,7 +335,7 @@ snap_rows_min() {
   # Settle on the smallest height known to hold every row, and remember it.
   now="$(set_h $hi)"
   print -r -- "final h=$hi rows=$now" >>"$log"
-  [[ "$now" == "$want" ]] && snap_remember "$key" "$hi"
+  [[ "$now" == "$want" ]] && { snap_remember "$key" "$hi"; _mux_rx_geom_add "$(_mux_rx_geom_key)" r "$want" "$hi"; }
   return 0
 }
 
@@ -272,6 +347,13 @@ snap_rows_min() {
 # same cache (keys prefixed "w"), same $MUX_REX_MODAL_SNAP switch; keeps the
 # layer's centre.
 snap_to_cols() {
+  snap_by_model c && return 0
+  snap_cols_min || true
+  if snap_calibrate c 8; then snap_by_model c "$snap_want"; fi
+  return 0
+}
+
+snap_cols_min() {
   [[ "${MUX_REX_MODAL_SNAP:-1}" != 0 && -n "$rex_bin" && -n "${REX_BLOCK:-}" ]] || return 0
   local log="${MUX_REX_MODAL_SNAP_LOG:-/dev/null}"
   local size i
@@ -299,12 +381,13 @@ snap_to_cols() {
   }
 
   local -i want=$cols
+  [[ "${1:-}" == <-> ]] && (( $1 > 2 )) && want=$1
   local key="w$(snap_key "$want" "$rows" "$cols" "$w")" now="$cols" known=""
   known="$(snap_known "$key")"
   if [[ -n "$known" ]]; then
     now="$(set_w $known)" || return 0
     print -r -- "cached w=$known cols=$now" >>"$log"
-    [[ "$now" == "$want" ]] && return 0
+    [[ "$now" == "$want" ]] && { _mux_rx_geom_add "$(_mux_rx_geom_key)" c "$want" "$known"; return 0; }
     now="$(set_w $w)" || return 0
   fi
 
@@ -331,7 +414,7 @@ snap_to_cols() {
   done
   now="$(set_w $hi)"
   print -r -- "final-w w=$hi cols=$now" >>"$log"
-  [[ "$now" == "$want" ]] && snap_remember "$key" "$hi"
+  [[ "$now" == "$want" ]] && { snap_remember "$key" "$hi"; _mux_rx_geom_add "$(_mux_rx_geom_key)" c "$want" "$hi"; }
   return 0
 }
 
@@ -440,9 +523,15 @@ fit_layer() {
     f=$(( h / (rows + 0.5) ))
   fi
 
-  local key="$(snap_key "$want" "$rows" "$cols" "$h")" known
+  local key="$(snap_key "$want" "$rows" "$cols" "$h")" known model gk
+  local -F band="${MUX_REX_MODAL_BAND:-0}"
+  (( band > 0 && band < 1 )) || band=0
+  # The window's geometry model, when it has one, gives the exact height.
+  gk="$(_mux_rx_geom_key "$view" 2>/dev/null)" && model="$(_mux_rx_geom_size "$gk" r "$want" $(( 0.06 + band )))"
   known="$(snap_known "$key")"
-  if [[ -n "$known" ]]; then target=$known; else target=$(( h + (want - rows) * f )); fi
+  if [[ -n "$model" ]]; then target=$model known=model
+  elif [[ -n "$known" ]]; then target=$known
+  else target=$(( h + (want - rows) * f )); fi
   fit_clamp
   print -r -- "fit want=$want rows=$rows bounds=$x,$y,$w,$h f=$f${known:+ cached}" >>"$log"
 

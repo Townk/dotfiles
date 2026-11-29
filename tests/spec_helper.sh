@@ -112,6 +112,10 @@ spec_helper_own_tmpbase() {
   NOTIFY_HISTORY_FILE="$SPEC_HELPER_TMPBASE/.notify/history.jsonl"
   NOTIFY_UNACKED_FILE="$SPEC_HELPER_TMPBASE/.notify/unacked"
   export NOTIFY_HISTORY_FILE NOTIFY_UNACKED_FILE
+  # The Rex layer geometry model (mux/rex.zsh) is read when a float opens and
+  # written by rex-modal: never the human's real one.
+  MUX_REX_GEOM_FILE="$SPEC_HELPER_TMPBASE/rex-geom"
+  export MUX_REX_GEOM_FILE
 }
 
 # No spec may write the REAL clipboard. Code under test resolves `pbcopy`
