@@ -385,4 +385,65 @@ beta"
       The contents of file "$TEST_TMP/aii.args" should include "--width 64"
     End
   End
+
+  # INPUT_NO_FRAME (set by a Rex dialog float): the same dialog through
+  # troupe's own verb with --no-frame, since `troupe input` has no such flag.
+  Describe '_input::troupe (INPUT_NO_FRAME)'
+    as_troupe() {
+      mkdir -p "$TEST_TMP/bin"; cp "$aii" "$TEST_TMP/bin/troupe"
+      export AI_PLAYBOOK_INPUT_BIN="$TEST_TMP/bin/troupe"
+    }
+    BeforeEach 'as_troupe'
+    AfterEach 'unset INPUT_NO_FRAME'
+
+    It 'keeps `troupe input` when INPUT_NO_FRAME is unset'
+      When call input::line "Name" --value v --title T
+      The status should eq 130
+      The contents of file "$TEST_TMP/aii.args" should eq "input --type line --title T --prompt Name --value v ${AI_THEME_ARGS[*]}"
+    End
+
+    It 'runs `troupe line --no-frame` with the prompt as the positional'
+      export INPUT_NO_FRAME=1 AII_OUT=typed
+      When call input::line "New name" --value old --title Rename
+      The output should eq "typed"
+      The contents of file "$TEST_TMP/aii.args" should eq "line --title Rename --value old ${AI_THEME_ARGS[*]} --no-frame -- New name"
+    End
+
+    It 'keeps confirm boolean flags and its yes/no mapping'
+      export INPUT_NO_FRAME=1 AII_RC=1
+      When call input::confirm "Stop it?" --danger --default no
+      The output should eq "no"
+      The status should eq 1
+      The contents of file "$TEST_TMP/aii.args" should start with "confirm --affirmative Yes --negative No --danger --default negative"
+      The contents of file "$TEST_TMP/aii.args" should end with "--no-frame -- Stop it?"
+    End
+
+    It 'passes choose items after the prompt'
+      export INPUT_NO_FRAME=1 AII_OUT=b
+      When call input::choose "Pick" a b
+      The output should eq "b"
+      The contents of file "$TEST_TMP/aii.args" should end with "--no-frame -- Pick a b"
+    End
+
+    It 'maps text, which `input` defaults, to the text verb'
+      export INPUT_NO_FRAME=1
+      When call input::text "Prompt" --measure --width 54
+      The contents of file "$TEST_TMP/aii.args" should start with "text "
+      The contents of file "$TEST_TMP/aii.args" should include "--measure --width 54 --no-frame -- Prompt"
+    End
+
+    It 'leaves a non-troupe widget binary on `input`'
+      export INPUT_NO_FRAME=1 AI_PLAYBOOK_INPUT_BIN="$aii"
+      When call input::line "Name"
+      The status should eq 130
+      The contents of file "$TEST_TMP/aii.args" should start with "input --type line"
+    End
+
+    It 'adds --no-frame to the JSON form'
+      export INPUT_NO_FRAME=1
+      print -r -- '[]' > "$TEST_TMP/spec.json"
+      When call input::form --json --measure --width 54 --spec "$TEST_TMP/spec.json"
+      The contents of file "$TEST_TMP/aii.args" should start with "form --spec $TEST_TMP/spec.json --no-frame"
+    End
+  End
 End

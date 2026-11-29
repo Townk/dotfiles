@@ -521,7 +521,22 @@ Quit"
     }
     When call hook
     The line 1 of output should equal "TROUPE_RESIZE_CMD='/opt/my mux/rex-modal' --fit-rows %h"
-    The line 2 of output should equal "0 3"
+    The line 2 of output should equal "0 4"
+  End
+
+  # The layer is the modal: the widget runs troupe without its own border
+  # (INPUT_NO_FRAME in the layer's env), and the height it opens at is
+  # measured the same way.
+  It '_mux_rx_float runs the widget borderless and measures it borderless'
+    input::confirm() { [[ "$*" == *--measure* ]] && print -r -- "measure:${INPUT_NO_FRAME:-unset}" > "$TEST_TMP/measured-env"; print 9; }
+    shape() {
+      _mux_rx_float --type confirm --title Quit --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(. == "INPUT_NO_FRAME=1")) | length' "$STUB_REQ"
+      cat "$TEST_TMP/measured-env"
+    }
+    When call shape
+    The output should equal "1
+measure:1"
   End
 
   # A picker is fzf, sized to the pane: it never asks to be re-fitted.

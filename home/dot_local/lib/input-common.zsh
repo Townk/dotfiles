@@ -33,6 +33,36 @@ _input::bin() {
   print -r -- "troupe"
 }
 
+# _input::troupe BIN <`input` argv…> — run one dialog: `BIN input …`, or,
+# with $INPUT_NO_FRAME set and BIN troupe, the same dialog through troupe's
+# own verb with --no-frame (only the verbs take it, troupe ≥ 0.2.7): a host
+# pane that is already the modal (a Rex layer) wants no second border, and
+# a borderless dialog redraws at once while its float resizes. --type T
+# becomes the verb, --prompt P the first positional, anything after `--`
+# the rest. The US/RS form stays on `input` (`troupe form` reads JSON).
+# The verbs keep `input`'s contract: same stdout, 0/1/130.
+_input::troupe() {
+  local bin="$1"; shift
+  local verb="" prompt=""
+  local -i t=${@[(i)--type]} d=${@[(i)--]}
+  (( t < d )) && verb="${@[t+1]}"
+  if [[ -z "${INPUT_NO_FRAME:-}" || "${bin:t}" != troupe || "$verb" == form || -z "$verb" ]]; then
+    "$bin" input "$@"
+    return
+  fi
+  local -a flags pos
+  while (($#)); do
+    case "$1" in
+      --type)   shift; (($#)) && shift ;;
+      --prompt) prompt="${2-}"; shift; (($#)) && shift ;;
+      --danger|--warning|--multi|--measure) flags+=("$1"); shift ;;
+      --) shift; pos+=("$@"); break ;;
+      *) flags+=("$1" "${2-}"); shift; (($#)) && shift ;;
+    esac
+  done
+  "$bin" "$verb" "${flags[@]}" --no-frame -- "$prompt" "${pos[@]}"
+}
+
 # input::confirm "Q" [--default yes|no] [--affirmative T] [--negative T]
 #                    [--danger|--warning] [--title T] [--padding R] [--inset R]
 # Shim over `ai-playbook input --type confirm`. Prints "yes"/"no"; exit 0/1/130.
@@ -75,13 +105,13 @@ input::confirm() {
   if ((measure)); then
     flags+=(--measure)
     [[ -n "$width" ]] && flags+=(--width "$width")
-    "$bin" input "${flags[@]}"
+    _input::troupe "$bin" "${flags[@]}"
     return
   fi
 
   # The binary exits 0 (confirmed) / 1 (declined) / 130 (cancel); map to yes/no.
   local rc=0
-  "$bin" input "${flags[@]}" >/dev/null || rc=$?
+  _input::troupe "$bin" "${flags[@]}" >/dev/null || rc=$?
   case "$rc" in
     0) print -rn -- "yes"; return 0 ;;
     1) print -rn -- "no";  return 1 ;;
@@ -125,12 +155,12 @@ input::line() {
   if ((measure)); then
     flags+=(--measure)
     [[ -n "$width" ]] && flags+=(--width "$width")
-    "$bin" input "${flags[@]}"
+    _input::troupe "$bin" "${flags[@]}"
     return
   fi
 
   local answer rc=0
-  answer="$("$bin" input "${flags[@]}")" || rc=$?
+  answer="$(_input::troupe "$bin" "${flags[@]}")" || rc=$?
   ((rc != 0)) && return 130
   [[ -n "$answer" ]] || return 130
   print -rn -- "$answer"
@@ -158,7 +188,7 @@ input::text() {
 
   local bin; bin="$(_input::bin)"
 
-  local -a args=()
+  local -a args=(--type text)
   [[ -n "$title" ]]  && args+=(--title "$title")
   [[ -n "$prompt" ]] && args+=(--prompt "$prompt")
   [[ -n "$value" ]]  && args+=(--value "$value")
@@ -169,12 +199,12 @@ input::text() {
   if ((measure)); then
     args+=(--measure)
     [[ -n "$width" ]] && args+=(--width "$width")
-    "$bin" input "${args[@]}"
+    _input::troupe "$bin" "${args[@]}"
     return
   fi
 
   local answer rc=0
-  answer="$("$bin" input "${args[@]}")" || rc=$?
+  answer="$(_input::troupe "$bin" "${args[@]}")" || rc=$?
   ((rc != 0)) && return 130
   [[ -n "$answer" ]] || return 130
   print -rn -- "$answer"
@@ -216,14 +246,14 @@ input::choose() {
     flags+=(--measure)
     [[ -n "$width" ]] && flags+=(--width "$width")
     flags+=(-- "${choices[@]}")
-    "$bin" input "${flags[@]}"
+    _input::troupe "$bin" "${flags[@]}"
     return
   fi
 
   flags+=(-- "${choices[@]}")
 
   local answer rc=0
-  answer="$("$bin" input "${flags[@]}")" || rc=$?
+  answer="$(_input::troupe "$bin" "${flags[@]}")" || rc=$?
   ((rc != 0)) && return 130
   [[ -n "$answer" ]] || return 130
   print -rn -- "$answer"
@@ -282,7 +312,7 @@ input::form() {
     theme::args; flags+=("${AI_THEME_ARGS[@]}")
     flags+=(--measure)
     [[ -n "$width" ]] && flags+=(--width "$width")
-    "$bin" input "${flags[@]}"
+    _input::troupe "$bin" "${flags[@]}"
     return
   fi
 
@@ -300,7 +330,7 @@ input::form() {
   theme::args; flags+=("${AI_THEME_ARGS[@]}")
 
   local answer rc=0
-  answer="$("$bin" input "${flags[@]}")" || rc=$?
+  answer="$(_input::troupe "$bin" "${flags[@]}")" || rc=$?
 
   [[ -n "$_tmp_spec" ]] && rm -f -- "$_tmp_spec"
 
@@ -319,6 +349,7 @@ _input::form_json() {
     [[ -n "$spec_file" ]] || return 1
     flags=(form --spec "$spec_file")
     [[ -n "$title" ]] && flags+=(--title "$title")
+    [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=(--no-frame)
     theme::args; flags+=("${AI_THEME_ARGS[@]}" --measure)
     [[ -n "$width" ]] && flags+=(--width "$width")
     "$bin" "${flags[@]}"
@@ -331,6 +362,7 @@ _input::form_json() {
   fi
   flags=(form --spec "$spec_file" --json)
   [[ -n "$title" ]] && flags+=(--title "$title")
+  [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=(--no-frame)
   theme::args; flags+=("${AI_THEME_ARGS[@]}")
   local answer rc=0
   answer="$("$bin" "${flags[@]}")" || rc=$?

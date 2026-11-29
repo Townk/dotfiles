@@ -695,10 +695,13 @@ _mux_rx_float() {
   _mux_rx_capture_open rxinput || return 1
 
   # Same measured-height contract as the other floats (input-common's
-  # --measure); fall back to the per-type defaults.
+  # --measure); fall back to the per-type defaults. INPUT_NO_FRAME: the
+  # layer is the modal, so troupe draws no border of its own (and, with no
+  # border to show half-drawn, redraws at once while the layer re-fits);
+  # measured the same way the widget will run.
   local _measured_h=""
   if [[ -n "$pane_w" ]] && [[ "$pane_w" != *% ]]; then
-    _measured_h="$(input::"$type" --measure --width "$pane_w" "${wargs[@]}" </dev/null 2>/dev/null)"
+    _measured_h="$(INPUT_NO_FRAME=1 input::"$type" --measure --width "$pane_w" "${wargs[@]}" </dev/null 2>/dev/null)"
   fi
   if [[ "$_measured_h" != <-> ]]; then
     if [[ -n "$pane_h" ]]; then
@@ -717,7 +720,7 @@ _mux_rx_float() {
   [[ -n "$pane_w" ]] || pane_w="60%"
 
   # --no-chrome, and no --title for the modal: the input widgets draw their
-  # own box and title. On tmux the modal's header scrolls out of a popup that
+  # own title (and, with INPUT_NO_FRAME, no box). On tmux the modal's header scrolls out of a popup that
   # is exactly as tall as the widget; a layer is sized as a fraction of the
   # window and is rarely that exact, so the header would stay above the
   # widget's own. The title still labels the layer.
@@ -731,7 +734,7 @@ _mux_rx_float() {
   # Not on tmux either: resizing a popup there corrupted window geometry.
   local fit="${(qq)$(_mux_rx_modal_path)} --fit-rows %h"
 
-  block="$(_mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" "$pane_w" "$_measured_h" "$title" -- \
+  block="$(_mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" --env INPUT_NO_FRAME=1 "$pane_w" "$_measured_h" "$title" -- \
     "${modal_args[@]}" -- "$widget" --type "$type" -- "${wargs[@]}")"
   if [[ -z "$block" ]]; then
     # No layer: ask inline, as outside a multiplexer, and return ITS status.
