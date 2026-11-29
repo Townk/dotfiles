@@ -406,7 +406,7 @@ beta"
       export INPUT_NO_FRAME=1 AII_OUT=typed
       When call input::line "New name" --value old --title Rename
       The output should eq "typed"
-      The contents of file "$TEST_TMP/aii.args" should eq "line --title Rename --value old ${AI_THEME_ARGS[*]} --no-frame --padding 0 --hpad 0 -- New name"
+      The contents of file "$TEST_TMP/aii.args" should eq "line --title Rename --value old ${AI_THEME_ARGS[*]} --no-frame --padding 0 --hpad 1 -- New name"
     End
 
     It 'keeps confirm boolean flags and its yes/no mapping'
@@ -415,21 +415,21 @@ beta"
       The output should eq "no"
       The status should eq 1
       The contents of file "$TEST_TMP/aii.args" should start with "confirm --affirmative Yes --negative No --danger --default negative"
-      The contents of file "$TEST_TMP/aii.args" should end with "--no-frame --padding 0 --hpad 0 -- Stop it?"
+      The contents of file "$TEST_TMP/aii.args" should end with "--no-frame --padding 0 --hpad 1 -- Stop it?"
     End
 
     It 'passes choose items after the prompt'
       export INPUT_NO_FRAME=1 AII_OUT=b
       When call input::choose "Pick" a b
       The output should eq "b"
-      The contents of file "$TEST_TMP/aii.args" should end with "--no-frame --padding 0 --hpad 0 -- Pick a b"
+      The contents of file "$TEST_TMP/aii.args" should end with "--no-frame --padding 0 --hpad 1 -- Pick a b"
     End
 
     It 'maps text, which `input` defaults, to the text verb'
       export INPUT_NO_FRAME=1
       When call input::text "Prompt" --measure --width 54
       The contents of file "$TEST_TMP/aii.args" should start with "text "
-      The contents of file "$TEST_TMP/aii.args" should include "--measure --width 54 --no-frame --padding 0 --hpad 0 -- Prompt"
+      The contents of file "$TEST_TMP/aii.args" should include "--measure --width 54 --no-frame --padding 0 --hpad 1 -- Prompt"
     End
 
     It 'leaves a non-troupe widget binary on `input`'
@@ -443,7 +443,7 @@ beta"
       export INPUT_NO_FRAME=1
       print -r -- '[]' > "$TEST_TMP/spec.json"
       When call input::form --json --measure --width 54 --spec "$TEST_TMP/spec.json"
-      The contents of file "$TEST_TMP/aii.args" should start with "form --spec $TEST_TMP/spec.json --no-frame --padding 0 --hpad 0"
+      The contents of file "$TEST_TMP/aii.args" should start with "form --spec $TEST_TMP/spec.json --no-frame --padding 0 --hpad 1"
     End
   End
 End
