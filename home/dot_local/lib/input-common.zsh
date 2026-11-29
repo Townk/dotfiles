@@ -42,13 +42,13 @@ _input::bin() {
 # the rest. The US/RS form stays on `input` (`troupe form` reads JSON).
 # The verbs keep `input`'s contract: same stdout, 0/1/130.
 #
-# _INPUT_NO_FRAME_ARGS: with no border there is little to pad inside: no
-# blank row above the title (the layer's own top edge is the gap) and one
-# blank column at each side, half the bordered dialog's two. rex-modal trims
-# the layer to whole rows and columns, so the bottom and right edges show no
-# more gap than the top and left. Last on the line: it wins over a caller's
-# own --padding.
-typeset -ga _INPUT_NO_FRAME_ARGS=(--no-frame --padding 0 --hpad 1)
+# _INPUT_NO_FRAME_ARGS: the gaps of a borderless dialog in a layer that
+# rex-modal trims to whole rows and columns. One blank row above the title
+# and (troupe >= 0.2.8, --no-frame) one under the hint; two blank columns at
+# each side: a cell here is about 2.5 times as tall as it is wide, so two
+# columns is the nearest whole match for a row. Last on the line: it wins
+# over a caller's own --padding.
+typeset -ga _INPUT_NO_FRAME_ARGS=(--no-frame --padding 1 --hpad 2)
 _input::troupe() {
   local bin="$1"; shift
   local verb="" prompt=""
