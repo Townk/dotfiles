@@ -78,6 +78,15 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 unset TMUX TMUX_PANE ZELLIJ ZELLIJ_SESSION_NAME ZELLIJ_PANE_ID
 source "${MUX_LIB:-$HOME/.local/lib}/mux-bootstrap.zsh"
 rex_bin="$(_mux_rx_bin 2>/dev/null)" || rex_bin=""
+
+# A dialog layer (INPUT_NO_FRAME: troupe draws no box, the layer is the
+# modal) takes the dialog canvas as its default background (OSC 11), first
+# thing: the layer then shows it while it is sized, before troupe draws, and
+# in the part-row band under the hint (see snap_band) troupe never paints.
+if [[ -n "${INPUT_NO_FRAME:-}" && -t 1 ]]; then
+  source "${MUX_LIB:-$HOME/.local/lib}/theme-common.zsh"
+  [[ -n "${C_ROLE_UI_DIALOG_BG:-}" ]] && printf '\e]11;%s\a' "$C_ROLE_UI_DIALOG_BG"
+fi
 if [[ -n "${MUX_REX_MODAL_SIZE_FILE:-}" ]]; then
   mux::tty_size() { local sz="$(<"$MUX_REX_MODAL_SIZE_FILE")"; [[ "$sz" == <->" "<-> ]] && print -r -- "$sz"; }
 fi

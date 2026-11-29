@@ -97,7 +97,9 @@ theme::json_path() {
 # theme::args — fill the global AI_THEME_ARGS with the --theme-* flags for
 # ai-playbook input (and the pager) from the shared SEMANTIC roles (C_ROLE_*).
 # One source for the dialog colors; the binary keeps its own defaults if these
-# are absent. The button-* chrome is the `neutral` action intent (tab chrome);
+# are absent. --theme-surface is the dialog canvas (ui.dialog_bg); the resting
+# button sits one step up on ui.surface so it reads on that canvas, and the
+# rest of the button-* chrome is the `neutral` action intent (tab chrome);
 # danger/warning stay on the tuned dialog variants. Action INTENTS for buttons
 # are exported separately via ~/.config/theme/chezmoi-system.json (roles.action) for
 # TUIs to read directly.
@@ -108,13 +110,14 @@ theme::args() {
     --theme-border         "$C_ROLE_UI_BORDER_FOCUS"
     --theme-danger         "$C_HEX_DIALOG_DANGER"
     --theme-warning        "$C_HEX_DIALOG_WARNING"
-    --theme-base           "$C_ROLE_UI_DIALOG_BG"
+    --theme-base           "$C_ROLE_UI_BG_DIM"
+    --theme-surface        "$C_ROLE_UI_DIALOG_BG"
     --theme-text           "$C_ROLE_UI_FG"
     --theme-muted          "$C_ROLE_UI_OVERLAY"
     --theme-rule           "$C_ROLE_UI_SEPARATOR"
     --theme-key            "$C_ROLE_UI_KEY"
     --theme-field-border   "$C_ROLE_UI_BORDER"
-    --theme-button-bg      "$C_HEX_TAB_BG"
+    --theme-button-bg      "$C_ROLE_UI_SURFACE"
     --theme-button-fg      "$C_HEX_TAB_FG"
     --theme-button-sel-bg  "$C_HEX_TAB_ACTIVE_BG"
     --theme-button-sel-fg  "$C_HEX_TAB_ACTIVE_FG"
