@@ -41,6 +41,12 @@ _input::bin() {
 # becomes the verb, --prompt P the first positional, anything after `--`
 # the rest. The US/RS form stays on `input` (`troupe form` reads JSON).
 # The verbs keep `input`'s contract: same stdout, 0/1/130.
+#
+# _INPUT_NO_FRAME_ARGS: with no border there is nothing to pad inside, so
+# no blank row above the title and no blank columns at the sides — the
+# host pane's edge is the dialog's edge. Last on the line: it wins over a
+# caller's own --padding.
+typeset -ga _INPUT_NO_FRAME_ARGS=(--no-frame --padding 0 --hpad 0)
 _input::troupe() {
   local bin="$1"; shift
   local verb="" prompt=""
@@ -60,7 +66,7 @@ _input::troupe() {
       *) flags+=("$1" "${2-}"); shift; (($#)) && shift ;;
     esac
   done
-  "$bin" "$verb" "${flags[@]}" --no-frame -- "$prompt" "${pos[@]}"
+  "$bin" "$verb" "${flags[@]}" "${_INPUT_NO_FRAME_ARGS[@]}" -- "$prompt" "${pos[@]}"
 }
 
 # input::confirm "Q" [--default yes|no] [--affirmative T] [--negative T]
@@ -349,7 +355,7 @@ _input::form_json() {
     [[ -n "$spec_file" ]] || return 1
     flags=(form --spec "$spec_file")
     [[ -n "$title" ]] && flags+=(--title "$title")
-    [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=(--no-frame)
+    [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=("${_INPUT_NO_FRAME_ARGS[@]}")
     theme::args; flags+=("${AI_THEME_ARGS[@]}" --measure)
     [[ -n "$width" ]] && flags+=(--width "$width")
     "$bin" "${flags[@]}"
@@ -362,7 +368,7 @@ _input::form_json() {
   fi
   flags=(form --spec "$spec_file" --json)
   [[ -n "$title" ]] && flags+=(--title "$title")
-  [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=(--no-frame)
+  [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=("${_INPUT_NO_FRAME_ARGS[@]}")
   theme::args; flags+=("${AI_THEME_ARGS[@]}")
   local answer rc=0
   answer="$("$bin" "${flags[@]}")" || rc=$?
