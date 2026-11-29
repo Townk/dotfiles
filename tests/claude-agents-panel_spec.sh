@@ -361,7 +361,7 @@ print(asked[0][0], asked[0][1], did, p.mode)'
         panel_py "$PANEL_HARNESS"'answer(1, "no")
 p.on_key("ctrl+x"); settle(); print(did)
 answer(0, "yes")
-p.on_key("ctrl+x"); settle(); print(asked[-1][0].startswith("mux::confirm"), did)'
+p.on_key("ctrl+x"); settle(); print(asked[-1][0].startswith("mux::confirm --danger "), did)'
       }
       When call stopped
       The output should equal "[]

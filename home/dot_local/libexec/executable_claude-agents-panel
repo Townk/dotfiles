@@ -1410,7 +1410,7 @@ class Panel:
             self.say("Stopping…" if running else "Removing…", 30)
             return kill_agent(a)
         # mux::confirm's 1 is a "no" (and a float that could not render: it fails closed).
-        self.dialog('mux::confirm --title "Stop agent" "$1"', (question,), answered, answers=(0, 1, 130))
+        self.dialog('mux::confirm --danger --title "Stop agent" "$1"', (question,), answered, answers=(0, 1, 130))
 
     def on_key(self, key):
         """Handle one key. Returns True when the panel should close."""
