@@ -734,7 +734,10 @@ _mux_rx_float() {
   # Not on tmux either: resizing a popup there corrupted window geometry.
   local fit="${(qq)$(_mux_rx_modal_path)} --fit-rows %h"
 
-  block="$(_mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" --env INPUT_NO_FRAME=1 "$pane_w" "$_measured_h" "$title" -- \
+  # MUX_REX_MODAL_BAND: half a row left under the hint — see rex-modal's
+  # snap_band — so the gap below matches the blank row above the title.
+  block="$(_mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" --env INPUT_NO_FRAME=1 \
+    --env "MUX_REX_MODAL_BAND=${MUX_REX_DIALOG_BAND:-0.5}" "$pane_w" "$_measured_h" "$title" -- \
     "${modal_args[@]}" -- "$widget" --type "$type" -- "${wargs[@]}")"
   if [[ -z "$block" ]]; then
     # No layer: ask inline, as outside a multiplexer, and return ITS status.
