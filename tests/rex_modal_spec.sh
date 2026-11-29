@@ -50,6 +50,11 @@ EOS
     local reader=$!
     args[i+1]="$fifo"
     raw_modal "${args[@]}" || rc=$?
+    # A modal that exits without opening the FIFO leaves cat blocked in its
+    # open() forever (seen under the parallel suite). Opening it read-write
+    # never blocks, and closing it hands cat its EOF; if cat already has
+    # the answer and is gone, this is a no-op.
+    { exec {wfd}<>"$fifo"; exec {wfd}>&-; } 2>/dev/null
     wait "$reader"
     rm -f "$fifo"
     return $rc
