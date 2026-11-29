@@ -268,6 +268,10 @@ if [[ -z "${_common_tmpdir_trap_armed:-}" ]]; then
   # with $(<…) and removed with the zsh/files builtin.
   _common_trap_capture="${TMPDIR:-/tmp}/.common-trap.$$.$RANDOM$RANDOM"
   _common_trap_line=""
+  # Declared base 10: sysopen would create it in the base of the last math
+  # constant zsh parsed (the palette's 16# twins, on a terminal), and
+  # `>&16#F` below is then a FILE named 16#F in the caller's directory.
+  typeset -gi 10 _common_trap_fd
   if zmodload zsh/system 2>/dev/null && zmodload -F zsh/files b:zf_rm 2>/dev/null &&
     sysopen -w -o creat,excl -m 600 -u _common_trap_fd "$_common_trap_capture" 2>/dev/null; then
     trap >&$_common_trap_fd 2>/dev/null
@@ -289,7 +293,7 @@ if [[ -z "${_common_tmpdir_trap_armed:-}" ]]; then
   else
     trap '_common_tmpdir_cleanup' EXIT
   fi
-  unset _common_trap_capture _common_trap_prev _common_trap_line
+  unset _common_trap_capture _common_trap_prev _common_trap_line _common_trap_fd
 fi
 
 # --- the clock --------------------------------------------------------------

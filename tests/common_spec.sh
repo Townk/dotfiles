@@ -767,4 +767,28 @@ Describe 'poll::until under a bare set -e call'
     The status should be success
     The output should equal 'polls=3'
   End
+
+End
+
+Describe 'the EXIT-trap capture (sourcing it leaves no stray file)'
+  # zsh's sysopen creates its -u variable in the base of the last
+  # arithmetic constant parsed. After any 0x…/16#… math (the palette's
+  # truecolor twins do it, on a terminal) fd 15 reads "16#F", and
+  # `trap >&$fd` then redirects into a FILE of that name in the current
+  # directory: the stray 16#F / 16#10 files found in the repo root.
+  It 'captures the prior trap through a decimal fd after hex arithmetic'
+    dir=$(mktemp -d)
+    print -r -- ': $(( 16#1f ))' > "$dir/palette.zsh"
+    When run zsh -fc '
+      cd "$1" || exit 1
+      trap "print -r -- prior-trap-ran" EXIT
+      THEME_PALETTE_FILE=$1/palette.zsh
+      source "$2/home/dot_local/lib/common.zsh"
+      f=(*(N)); f=(${f:#palette.zsh}); print -r -- "files:$f"
+    ' _ "$dir" "$SHELLSPEC_PROJECT_ROOT"
+    The status should be success
+    The line 1 of output should equal 'files:'
+    The line 2 of output should equal 'prior-trap-ran'
+    rm -rf "$dir"
+  End
 End
