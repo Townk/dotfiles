@@ -21,6 +21,12 @@ export GNUPGHOME="$XDG_CONFIG_HOME/gnupg"
 export NPM_CONFIG_USERCONFIG="$XDG_CONFIG_HOME/npm/npmrc"
 export MPLCONFIGDIR="$XDG_CACHE_HOME/matplotlib"
 
+# The editor programs open files in (Claude Code's Ctrl+G, git, …). Here and
+# not in .zshrc: Rex runs a pane's command with the login environment only
+# (.zshenv, not .zshrc), so a command tab — a Claude session the agents
+# panel attaches — had no EDITOR and macOS opened its default app instead.
+export EDITOR=nvim
+
 # Rust is managed by mise's rustup backend. mise reads MISE_*_HOME and then
 # re-exports CARGO_HOME/RUSTUP_HOME from them — setting CARGO_HOME directly here
 # wouldn't survive `mise activate`. The toolchain stays rustup-managed under
