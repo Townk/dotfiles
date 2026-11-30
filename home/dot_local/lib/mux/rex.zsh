@@ -803,8 +803,12 @@ _mux_rx_float() {
   # MUX_REX_MODAL_BAND: half a row left under the hint — see rex-modal's
   # snap_band — so the gap below matches the blank row above the title.
   local band="${MUX_REX_DIALOG_BAND:-0.5}"
+  # TROUPE_CANCEL_ON_BLUR: a caller that wants its dialog closed by a click
+  # outside it (the agents panel) exports it; the layer's env starts clean.
+  local -a blur_env=()
+  [[ -n "${TROUPE_CANCEL_ON_BLUR:-}" ]] && blur_env=(--env TROUPE_CANCEL_ON_BLUR=1)
   block="$(_MUX_RX_LAYER_BAND=$band _mux_rx_modal_layer --env "TROUPE_RESIZE_CMD=$fit" --env INPUT_NO_FRAME=1 \
-    --env "MUX_REX_MODAL_BAND=$band" "$pane_w" "$_measured_h" "$title" -- \
+    --env "MUX_REX_MODAL_BAND=$band" "${blur_env[@]}" "$pane_w" "$_measured_h" "$title" -- \
     "${modal_args[@]}" -- "$widget" --type "$type" -- "${wargs[@]}")"
   if [[ -z "$block" ]]; then
     # No layer: ask inline, as outside a multiplexer, and return ITS status.

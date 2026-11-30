@@ -539,6 +539,22 @@ Quit"
 measure:1"
   End
 
+  # A caller whose dialogs must close on a click outside (the agents panel)
+  # exports TROUPE_CANCEL_ON_BLUR; the layer's env starts clean, so the
+  # float hands it on. Nobody else's dialogs get it.
+  It '_mux_rx_float hands TROUPE_CANCEL_ON_BLUR to the layer only when the caller sets it'
+    input::confirm() { print 9; }
+    blur() {
+      _mux_rx_float --type confirm --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(. == "TROUPE_CANCEL_ON_BLUR=1")) | length' "$STUB_REQ"
+      TROUPE_CANCEL_ON_BLUR=1 _mux_rx_float --type confirm --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(. == "TROUPE_CANCEL_ON_BLUR=1")) | length' "$STUB_REQ"
+    }
+    When call blur
+    The output should equal "0
+1"
+  End
+
   # A picker is fzf, sized to the pane: it never asks to be re-fitted.
   It '_mux_rx_pick_float hands its picker no resize hook'
     hook() {

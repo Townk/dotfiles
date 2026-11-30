@@ -379,6 +379,47 @@ p.mode = "dialog"; print(p.on_key("esc"), p.on_key("n"), asked[-1:] == asked[:1]
 False False True"
     End
 
+    It 'closes when focus leaves it, but not when its own dialog takes it'
+      leaves() {
+        panel_py "$PANEL_HARNESS"'print(panel.split_keys("\x1b[O\x1b[Ix"))
+print(p.on_key("focus-out"))
+p.mode = "dialog"; print(p.on_key("focus-out"), p.on_key("focus-in"))'
+      }
+      When call leaves
+      The output should equal "['focus-out', 'focus-in', 'x']
+True
+False False"
+    End
+
+    It 'closes after its dialog when focus went elsewhere, and stays when it came back'
+      after() {
+        panel_py "$PANEL_HARNESS"'import time
+back = []
+def fake(snippet, *args):
+    p.on_key("focus-out")  # the float takes focus
+    return 130, ""         # ...and is cancelled: Esc, or a click outside
+panel.ask_float = fake
+p.on_key("r"); settle()
+print(p.gone_elsewhere(time.time()), p.gone_elsewhere(time.time() + 5))
+p.on_key("focus-in")       # Rex gave the panel its focus back
+print(p.gone_elsewhere(time.time() + 5))'
+      }
+      When call after
+      The output should equal "False True
+False"
+    End
+
+    It 'asks its dialogs to cancel when they lose focus'
+      blur() {
+        panel_py 'seen = []
+panel.mux = lambda snippet, *args, **kw: (seen.append(snippet), (0, ""))[1]
+panel.ask_float("mux::line x")
+print("export TROUPE_CANCEL_ON_BLUR=1" in seen[0])'
+      }
+      When call blur
+      The output should equal "True"
+    End
+
     # The panel's canvas is the dialog canvas: a dialog over it would not
     # stand out, so the panel steps back, halfway to the pane background.
     It 'dims its canvas under a dialog, halfway to the pane background'

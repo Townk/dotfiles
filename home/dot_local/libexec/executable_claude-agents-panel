@@ -682,7 +682,9 @@ def ask_float(snippet, *args):
     controlling terminal (troupe would open /dev/tty, the panel's pane), and
     NO_FLOAT when the shim has no float. The person may take their time.
     """
-    return mux("_mux::widgets_float || exit %d\n%s" % (NO_FLOAT, snippet), *args, timeout=600,
+    # TROUPE_CANCEL_ON_BLUR: a click outside the float cancels it, as Esc does.
+    return mux("_mux::widgets_float || exit %d\nexport TROUPE_CANCEL_ON_BLUR=1\n%s" % (NO_FLOAT, snippet), *args,
+               timeout=600,
                stdin=subprocess.DEVNULL, own_session=True)
 
 
@@ -1150,7 +1152,17 @@ def context_bar(tokens, window, room):
 
 
 
+# How long the panel waits, once one of its dialogs is down, for its focus to
+# come back before it takes the click that closed the dialog as leaving.
+REFOCUS_WAIT = 1.0
+
+
 class Panel:
+    # Focus, from the terminal's focus reports (?1004): the panel closes when
+    # it loses it, unless one of its own dialogs took it (mode "dialog").
+    focused = True
+    refocus_by = 0.0  # when a dialog went down unfocused: the deadline for focus to return
+
     def __init__(self, start_cwd):
         self.start_cwd = start_cwd
         self.agents = []
@@ -1377,6 +1389,7 @@ class Panel:
                 code, out = ask_float(snippet, *args)
             finally:
                 self.mode = "list"
+                self.refocus_by = time.time() + REFOCUS_WAIT
                 self.dirty.set()
                 if closed:
                     closed()
@@ -1426,8 +1439,21 @@ class Panel:
         # mux::confirm's 1 is a "no" (and a float that could not render: it fails closed).
         self.dialog('mux::confirm --danger --title "Stop agent" "$1"', (question,), answered, answers=(0, 1, 130))
 
+    def gone_elsewhere(self, now):
+        """Whether the panel should close because focus did not come back to it
+        after one of its dialogs went down: the click that cancelled the
+        dialog landed somewhere else."""
+        return (self.mode != "dialog" and not self.focused
+                and bool(self.refocus_by) and now >= self.refocus_by)
+
     def on_key(self, key):
         """Handle one key. Returns True when the panel should close."""
+        if key == "focus-in":
+            self.focused, self.refocus_by = True, 0.0
+            return False
+        if key == "focus-out":
+            self.focused = False
+            return self.mode != "dialog"  # its own dialog took the focus: stay
         if self.mode == "dialog":
             return False  # the float has the keys; these reached the panel's pane by mistake
 
@@ -1483,6 +1509,7 @@ class Panel:
 
 
 KEYS = {
+    "\x1b[I": "focus-in", "\x1b[O": "focus-out",
     "\x1b[A": "up", "\x1b[B": "down", "\x1bOA": "up", "\x1bOB": "down",
     "\x1b[C": "right", "\x1b[D": "left", "\x1bOC": "right", "\x1bOD": "left",
     "\t": "tab", "\x18": "ctrl+x", "\r": "enter", "\n": "enter", "\x7f": "backspace", "\x08": "backspace", "\x1b": "esc",
@@ -1524,7 +1551,7 @@ def main():
     panel = Panel(start_cwd)
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
-    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[2J")
+    sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1004h\x1b[2J")
     tty.setraw(fd)
     signal.signal(signal.SIGWINCH, lambda *_: panel.dirty.set())
     threading.Thread(target=panel.refresh_loop, daemon=True).start()
@@ -1542,13 +1569,15 @@ def main():
                 if done:
                     break
                 panel.dirty.set()
+            if panel.gone_elsewhere(time.time()):
+                break
             if panel.dirty.is_set() or panel.message:
                 panel.dirty.clear()
                 panel.draw()
     finally:
         panel.stop = True
         termios.tcsetattr(fd, termios.TCSADRAIN, saved)
-        sys.stdout.write("\x1b[?25h\x1b[?1049l")
+        sys.stdout.write("\x1b[?1004l\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()
 
 
