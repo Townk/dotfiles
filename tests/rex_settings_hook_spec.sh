@@ -44,6 +44,19 @@ EOS
     The output should equal ""
   End
 
+  # run_onchange runs the hook again only when its rendered text changes: the
+  # theme has to be part of that text, or a new palette would never reach
+  # the app.
+  It 'changes its rendered text when the theme or its Ghostty template changes'
+    keyed() {
+      grep -c -E '^# theme: [0-9a-f]{64}$' "$SH_TMP/hook.sh"
+      grep -c -E '^# settings: [0-9a-f]{64}$' "$SH_TMP/hook.sh"
+    }
+    When call keyed
+    The output should equal "1
+1"
+  End
+
   It 'runs settings_apply on the local Mac app only, in a session it shows'
     run() { hook; calls | grep settings_apply; }
     When call run

@@ -158,3 +158,14 @@ rexSettings:
   - {action: client.setting.interface.active_panes.fade, value: both}
   - {action: client.setting.interface.active_panes.active_border, value: true}
   - {action: client.setting.interface.active_panes.active_border_animation, value: fade}
+  # The terminal colours are chezmoi's theme, as in Ghostty: settings_apply
+  # imports the theme file chezmoi generates for Ghostty
+  # (~/.config/ghostty/themes/chezmoi-system, from .chezmoidata/theme.yaml)
+  # before these run, and they select it by name. The app keeps one theme
+  # for light appearance and one for dark, and takes only a light theme for
+  # the light one; ours is dark. So Rex's colour scheme is pinned to dark,
+  # and the chezmoi theme is always the one shown: Ghostty does not switch
+  # with the system's appearance either. (Only Rex's own chrome follows the
+  # scheme; the rest of macOS is untouched.)
+  - {action: client.setting.themes.dark.palette, value: chezmoi-system}
+  - {action: client.setting.interface.appearance.scheme, value: dark}

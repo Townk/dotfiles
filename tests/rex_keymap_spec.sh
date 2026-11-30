@@ -1099,6 +1099,11 @@ io.open = function(path, mode)
     if opt.marker == "yes" then return { close = function() end } end
     return nil
   end
+  -- The generated Ghostty theme: present unless theme=none.
+  if path:match("/%.config/ghostty/themes/chezmoi%-system$") then
+    if opt.theme == "none" then return nil end
+    return { close = function() end }
+  end
   return real_open(path, mode)
 end
 
@@ -1134,7 +1139,9 @@ rex = setmetatable({
     focus_direction = function(a) out("focus", a.direction) end,
   }, { __index = function() return inert() end }),
   client = { queue = function(name, a)
-    if a and a.value ~= nil then out("queue", name, type(a.value) .. ":" .. tostring(a.value)) else out("queue", name) end
+    if a and a.value ~= nil then out("queue", name, type(a.value) .. ":" .. tostring(a.value))
+    elseif a and a.path ~= nil then out("queue", name, (a.path:gsub("^.*/%.config/", "~/.config/")))
+    else out("queue", name) end
   end },
 }, { __index = function() return inert() end })
 
@@ -1171,6 +1178,28 @@ LUA
         The output should equal "queue client.setting.terminal.typography.font string:JetBrains Mono
 queue client.setting.terminal.typography.size number:19
 queue client.setting.terminal.advanced_fonts.ligatures boolean:true"
+      End
+
+      # The terminal colours come from chezmoi's theme, as Ghostty's do: the
+      # theme Ghostty loads is imported into the app (an import of the same
+      # file name replaces the theme in place, measured on app preview.37)
+      # BEFORE the settings that select it by name.
+      It 'imports the generated Ghostty theme first, then selects it and keeps the app dark'
+        themed() { port act:settings_apply | grep -E 'theme|appearance\.scheme'; }
+        When call themed
+        The output should equal "queue client.theme.import ~/.config/ghostty/themes/chezmoi-system
+queue client.setting.themes.dark.palette string:chezmoi-system
+queue client.setting.interface.appearance.scheme string:dark"
+      End
+
+      It 'imports nothing when there is no generated theme, and still applies the rest'
+        bare() {
+          port theme=none act:settings_apply | grep -c 'client.theme.import' || true
+          port theme=none act:settings_apply | grep -c 'typography.font'
+        }
+        When call bare
+        The output should equal "0
+1"
       End
 
       It 'queues one action per entry of rexSettings'

@@ -512,10 +512,22 @@ local REX_SETTINGS = {
 {{- end }}
 }
 
+-- The terminal colours: the theme chezmoi generates for Ghostty, imported
+-- into the app. Importing a file of the same name replaces the theme of that
+-- name in place (same id, still selected; measured on app preview.37), so a
+-- changed palette reaches the app without leaving copies behind. Imported
+-- before the settings, which select it by name.
+local THEME_FILE = HOME .. "/.config/ghostty/themes/chezmoi-system"
+
 rex.action{
   name  = "settings_apply",
   title = "Apply Settings from Dotfiles",
   run   = function()
+    local f = io.open(THEME_FILE, "r")
+    if f then
+      f:close()
+      rex.client.queue("client.theme.import", { path = THEME_FILE })
+    end
     for _, s in ipairs(REX_SETTINGS) do
       rex.client.queue(s[1], { value = s[2] })
     end
