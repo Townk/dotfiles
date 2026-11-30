@@ -16,6 +16,7 @@ Describe 'rex-agents-panel'
 case "$*" in
   "block ls"*) printf '{"blocks":[]}\n' ;;
   *" pwd") printf '{"pwd":"file:///"}\n' ;;
+  *" process") printf '{"foreground":{"name":"%s","cwd":"%s"}}\n' "${STUB_FG:-zsh}" "${STUB_FG_CWD:-/nowhere}" ;;
   *" size") printf '{"rows":%s,"columns":100}\n' "${STUB_ROWS:-14}" ;;
   "session inspect"*)
     if [ -n "${STUB_NO_WINDOW:-}" ]; then printf '{"windows":[]}\n'; exit 0; fi
@@ -53,5 +54,26 @@ EOF
     }
     When call launch
     The output should equal "[0.55,0,0.45,1]"
+  End
+
+  # The panel starts new agents in the focused pane's folder. With yazi in
+  # front that is the folder yazi shows (its own working directory, which
+  # Rex reports), not the one the shell under it started it in.
+  It 'starts in the folder yazi shows when yazi is in front'
+    launch() {
+      STUB_FG=yazi STUB_FG_CWD="$RAP_TMP" sh "$LAUNCHER" >/dev/null
+      jq -r --arg d "$RAP_TMP" '.layout.block.options.cwd == $d' "$STUB_REQ"
+    }
+    When call launch
+    The output should equal "true"
+  End
+
+  It "starts in the shell's folder when another program is in front"
+    launch() {
+      STUB_FG=nvim STUB_FG_CWD="$RAP_TMP" sh "$LAUNCHER" >/dev/null
+      jq -r '.layout.block.options.cwd' "$STUB_REQ"
+    }
+    When call launch
+    The output should equal "/"
   End
 End

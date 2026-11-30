@@ -47,7 +47,13 @@ if [ -z "$focused" ]; then
   focused=$(rex session inspect "$session" --json |
     jq -r '. as $v | $v.windows[] | select(.window_id == $v.active_window_id) | .focused_block_id')
 fi
-cwd=$(rex block call -b "$focused" pwd 2>/dev/null | jq -r '.pwd // empty' 2>/dev/null | sed 's|^file://[^/]*||' || true)
+# Yazi in front: the folder it shows. Yazi moves its own working directory as
+# it browses, and Rex reports the foreground program's; the shell under it
+# still reports (OSC 7) the folder yazi was started in.
+cwd=$(rex block call -b "$focused" process 2>/dev/null |
+  jq -r 'select(.foreground.name? == "yazi") | .foreground.cwd // empty' 2>/dev/null || true)
+[ -n "$cwd" ] ||
+  cwd=$(rex block call -b "$focused" pwd 2>/dev/null | jq -r '.pwd // empty' 2>/dev/null | sed 's|^file://[^/]*||' || true)
 [ -d "${cwd:-}" ] || cwd=$HOME
 
 # Two rows short of the window, centred. A floating layer cannot be as tall as
