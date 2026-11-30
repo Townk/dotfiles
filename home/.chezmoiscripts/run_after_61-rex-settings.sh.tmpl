@@ -17,9 +17,12 @@ set -eu
 # no-op while the stamp matches, and retries on every apply until one lands.
 #
 # Rules:
-#   * NEVER START A SERVER, and never fail the apply: no rex, no jq, no server
-#     or no app is a silent no-op — and leaves the stamp alone, so the next
+#   * NEVER START A SERVER, and never fail the apply. No rex is a silent
+#     no-op. With Rex installed, no jq, no server or no app open is a skip
+#     that SAYS WHY in one line — and leaves the stamp alone, so the next
 #     apply with the app open pushes.
+#   * An app with no window open (no session) still gets the settings: they
+#     are the app's, not a session's.
 #   * Only apps connected over the local socket: an iPad on the tailnet has
 #     its own fonts and its own screen.
 #   * Remote Control (Settings → General) must be on for the app to be told
@@ -35,19 +38,25 @@ stamp="${XDG_STATE_HOME:-$HOME/.local/state}/rex/settings-applied"
 [ "$(cat "$stamp" 2>/dev/null || true)" = "$want" ] && exit 0
 
 {{ includeTemplate "rex-bin.sh.tmpl" . }}
-command -v jq >/dev/null 2>&1 || exit 0
+# From here on Rex is installed and the settings have not landed yet: every
+# skip says why in one line (a silent skip cost the work laptop a round trip
+# to diagnose), and leaves the stamp alone so the next apply tries again.
+later="the next 'chezmoi apply' with the Rex app open pushes them"
+command -v jq >/dev/null 2>&1 || { echo "⏭️  Rex app settings not applied: jq is not installed; $later." >&2; exit 0; }
 
-clients="$("$rex" --autostart=false client ls --json 2>/dev/null)" || exit 0
+clients="$("$rex" --autostart=false client ls --json 2>/dev/null)" \
+  || { echo "⏭️  Rex app settings not applied: no Rex server is running; $later." >&2; exit 0; }
 
-# "<client id> <a session it shows>" per local, connected Mac app. `rex do`
-# needs a session to act in once there is more than one.
+# "<client id> <a session it shows, or ->" per local, connected Mac app. An
+# app with no window open shows no session — Rex.app launched with its
+# first-run wizard skipped (the work laptop) — and still takes the settings:
+# they are the app's, not a session's.
 targets="$(printf '%s' "$clients" | jq -r '
   (.clients? // .)[]?
   | select(.info.kind? == "app" and .info.platform? == "macos"
            and .connection_state? == "connected" and .principal.transport? == "unix")
-  | select((.session_ids // []) | length > 0)
-  | "\(.client_id) \(.session_ids[0])"' 2>/dev/null)" || exit 0
-[ -n "$targets" ] || exit 0
+  | "\(.client_id) \((.session_ids // [])[0] // "-")"' 2>/dev/null)" || targets=""
+[ -n "$targets" ] || { echo "⏭️  Rex app settings not applied: the Rex app is not open on this Mac; $later." >&2; exit 0; }
 
 {{ if eq .chezmoi.os "darwin" -}}
 defaults="${REX_DEFAULTS_BIN:-defaults}"
@@ -57,9 +66,23 @@ if [ "$("$defaults" read com.superlogical.rex rex.client.remoteControl 2>/dev/nu
 fi
 {{ end -}}
 
+# `rex do` wants a session to act in once the server has more than one. Try
+# the one the app shows; with none, no session at all (enough on a server
+# with one or none); then each session on the server. First success wins.
+apply_to() {
+  if [ "$2" != - ]; then
+    "$rex" --autostart=false -C "$1" do -s "$2" settings_apply >/dev/null 2>&1 && return 0
+  fi
+  "$rex" --autostart=false -C "$1" do settings_apply >/dev/null 2>&1 && return 0
+  for s in $("$rex" --autostart=false ls --json 2>/dev/null | jq -r '.sessions[]?.session_id' 2>/dev/null); do
+    "$rex" --autostart=false -C "$1" do -s "$s" settings_apply >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
 applied=0
 while read -r client session; do
-  if "$rex" --autostart=false -C "$client" do -s "$session" settings_apply >/dev/null 2>&1; then
+  if apply_to "$client" "$session"; then
     applied=1
   else
     echo "⚠️  Could not apply the Rex app settings to $client; the next 'chezmoi apply' tries again." >&2

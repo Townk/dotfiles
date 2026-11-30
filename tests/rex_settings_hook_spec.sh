@@ -34,7 +34,9 @@ EOS
     print -r -- "$SH_CLIENTS" >"$SH_TMP/clients.json"
     print -rn -- "$SH_RENDER_ERR" >"$SH_TMP/render.err"
     # `client ls` answers from clients.json, or exits 4 with no server.
-    spec_fake_rex "$SH_TMP" '*settings_apply*) [ "${STUB_DO:-ok}" = ok ] ;;'
+    # settings_apply: STUB_DO=ok succeeds, =needs-session only with -s (a
+    # server with several sessions), anything else is refused.
+    spec_fake_rex "$SH_TMP" '*settings_apply*) case "${STUB_DO:-ok}" in ok) exit 0 ;; needs-session) case " $* " in *" -s "*) exit 0 ;; esac; exit 1 ;; *) exit 1 ;; esac ;;'
     # `defaults read` answers $STUB_RC (empty: the key is absent, exit 1).
     # On by default; the Remote Control examples say otherwise.
     spec_stub "$SH_TMP" defaults \
@@ -66,19 +68,41 @@ EOS
     The output should equal "1"
   End
 
-  It 'runs settings_apply on the local Mac app only, in a session it shows'
+  It 'runs settings_apply on every local Mac app: in a session it shows, or with none'
     run() { hook; calls | grep settings_apply; }
     When call run
     The output should equal "🎛️  Applied the Rex app settings.
 rc=0
---autostart=false -C client:mac do -s session:a settings_apply"
+--autostart=false -C client:mac do -s session:a settings_apply
+--autostart=false -C client:idle do settings_apply"
+  End
+
+  # The work laptop, 2026-11-30: Rex.app launched with its wizard skipped is
+  # connected but shows no session. The settings are the app's: push anyway.
+  It 'pushes to an app with no window open'
+    print -r -- '{"clients":[{"client_id":"client:fresh","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected","session_ids":[]}]}' >"$SH_TMP/clients.json"
+    run() { hook; calls | grep settings_apply; stamp | grep -c -E '^[0-9a-f]{64}$'; }
+    When call run
+    The output should equal "🎛️  Applied the Rex app settings.
+rc=0
+--autostart=false -C client:fresh do settings_apply
+1"
+  End
+
+  It 'falls back to a session on the server when the action needs one'
+    print -r -- '{"clients":[{"client_id":"client:fresh","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected"}]}' >"$SH_TMP/clients.json"
+    export STUB_DO=needs-session
+    run() { hook >/dev/null; calls | grep settings_apply; }
+    When call run
+    The output should equal "--autostart=false -C client:fresh do settings_apply
+--autostart=false -C client:fresh do -s session:main settings_apply"
   End
 
   It 'stamps a push that landed, and is a no-op on the next apply'
     run() { hook >/dev/null; hook; applies; stamp | grep -c -E '^[0-9a-f]{64}$'; }
     When call run
     The output should equal "rc=0
-1
+2
 1"
   End
 
@@ -89,20 +113,20 @@ rc=0
       hook >/dev/null; applies
     }
     When call run
-    The output should equal "1"
+    The output should equal "2"
   End
 
   # The first apply on a new Mac (work laptop, 2026-11-30) ran with no app to
   # tell; run_onchange spent the hook on it and the settings never arrived.
   It 'retries on the next apply after a no-op with no server, then lands'
     run() {
-      STUB_SERVER=down hook; stamp
+      STUB_SERVER=down hook 2>/dev/null; stamp
       hook >/dev/null; applies; stamp | grep -c -E '^[0-9a-f]{64}$'
     }
     When call run
     The output should equal "rc=0
 none
-1
+2
 1"
   End
 
@@ -142,7 +166,7 @@ rc=0
 
     It 'never touches it when there is no app to tell'
       export STUB_SERVER=down STUB_RC=0
-      run() { hook >/dev/null; spec_stub_calls "$SH_TMP" defaults | wc -l | tr -d ' '; }
+      run() { hook >/dev/null 2>&1; spec_stub_calls "$SH_TMP" defaults | wc -l | tr -d ' '; }
       When call run
       The output should equal "0"
     End
@@ -161,10 +185,11 @@ rc=0
     The output should equal "0"
   End
 
-  It 'is a silent no-op with no server'
+  It 'says why and does nothing with no server'
     export STUB_SERVER=down
     When call hook
     The output should equal "rc=0"
+    The error should include "no Rex server is running"
   End
 
   It 'is a silent no-op on a machine without rex'
@@ -172,12 +197,13 @@ rc=0
     The output should equal "rc=0"
   End
 
-  It 'is a silent no-op when no local app is connected'
+  It 'says why and does nothing when no local app is connected'
     print -r -- '{"clients":[{"client_id":"client:cli","info":{"kind":"cli"},"principal":{"transport":"unix"},"connection_state":"connected"}]}' >"$SH_TMP/clients.json"
     run() { hook; calls | grep -c settings_apply || true; }
     When call run
     The output should equal "rc=0
 0"
+    The error should include "the Rex app is not open"
   End
 
   It 'says the next apply retries when the app refuses, without failing the apply'
