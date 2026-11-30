@@ -10,6 +10,12 @@
 {{- $guiLinux := and (eq .chezmoi.os "linux") (not $traits.headless) -}}
 {{- $headlessLinux := and (eq .chezmoi.os "linux") $traits.headless -}}
 .config/nvim/lazy-lock.json
+{{/* Python's bytecode caches: specs that import a libexec script from the
+     source tree leave a __pycache__ beside it (gitignored, .gitignore:25), and
+     chezmoi would deploy it — then refuse the next apply once the live copy
+     is rewritten by the script itself. */}}
+**/__pycache__
+**/__pycache__/**
 {{/* bin/README.md documents the scripts in-repo; it must never deploy to
      ~/.local/bin (it's reference material, not a runtime artifact). */}}
 .local/bin/README.md
