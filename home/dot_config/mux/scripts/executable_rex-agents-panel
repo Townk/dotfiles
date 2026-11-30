@@ -50,11 +50,34 @@ fi
 cwd=$(rex block call -b "$focused" pwd 2>/dev/null | jq -r '.pwd // empty' 2>/dev/null | sed 's|^file://[^/]*||' || true)
 [ -d "${cwd:-}" ] || cwd=$HOME
 
+# Two rows short of the window, centred. A floating layer cannot be as tall as
+# the window's panes: Rex frames it with an inset of about three quarters of a
+# row, so even a full-height one has a row less. Two short and centred reads
+# as meant. The window's rows are a tiled pane's rows over its share of the
+# window's height; a row is 1/(rows + 0.5) of it (as rex-modal's snap_band).
+# (rows - 0.75) rows of height is then rows - 2 grid rows, a quarter row
+# clear of either rounding edge. Unknown rows: the whole height, as before.
+ref=$(rex session inspect "$session" --json | jq -r --arg b "$focused" '
+  [.windows[]? | select(any(.. | objects; .block_id? == $b))] | first // empty
+  | [.layers[]? | select(.kind == "tiled") | .. | objects
+     | select(.block_id? and (.rect? | type) == "array")] | first // empty
+  | "\(.block_id) \(.rect[3])"' 2>/dev/null || true)
+rows=""
+if [ -n "$ref" ]; then
+  rows=$(rex block call -b "${ref%% *}" size 2>/dev/null | jq -r '.rows // empty' 2>/dev/null || true)
+fi
+read -r y h <<EOF
+$(awk -v r="${rows:-0}" -v f="${ref##* }" 'BEGIN {
+  if (r + 0 > 0 && f + 0 > 0) { n = r / f; if (n > 4) { h = (n - 0.75) / (n + 0.5); printf "%.5f %.5f\n", (1 - h) / 2, h; exit } }
+  print "0 1"
+}')
+EOF
+
 x=$(awk -v w="$width" 'BEGIN { printf "%.4f", 1 - w }')
 jq -n --arg s "$session" --arg l "$label" --arg panel "$panel" --arg cwd "$cwd" \
-      --argjson x "$x" --argjson w "$width" '{
+      --argjson x "$x" --argjson w "$width" --argjson y "$y" --argjson h "$h" '{
   session_id: $s,
-  bounds: [$x, 0, $w, 1],
+  bounds: [$x, $y, $w, $h],
   focus: true,
   layout: { block: {
     flavor: "com.superlogical.terminal.shell",
