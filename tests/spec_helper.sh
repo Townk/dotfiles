@@ -121,6 +121,12 @@ spec_helper_own_tmpbase() {
   # runs `false` instead unless a spec points this at its own stub.
   REX_DEFAULTS_BIN=false
   export REX_DEFAULTS_BIN
+  # ...and it LAUNCHES Rex.app when it is installed and not running: no spec
+  # may start the human's real app. No app is found, and `open` is `false`,
+  # unless a spec points these at its own.
+  REX_APP_PATH=
+  REX_OPEN_BIN=false
+  export REX_APP_PATH REX_OPEN_BIN
   # mise derives its config/data/state/cache dirs from XDG_*, so a spec that
   # moves XDG_CONFIG_HOME also moves mise's GLOBAL config away from the real
   # ~/.config/mise. mise (2026.11.15+) then meets the real config.toml walking

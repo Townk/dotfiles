@@ -17,10 +17,12 @@ set -eu
 # no-op while the stamp matches, and retries on every apply until one lands.
 #
 # Rules:
-#   * NEVER START A SERVER, and never fail the apply. No rex is a silent
-#     no-op. With Rex installed, no jq, no server or no app open is a skip
-#     that SAYS WHY in one line — and leaves the stamp alone, so the next
-#     apply with the app open pushes.
+#   * Never fail the apply. No Rex is a silent no-op. On a Mac with Rex.app
+#     installed and the settings not yet landed, the apply DOES ALL THE WORK:
+#     it launches the app when it is not running (the only time this hook
+#     starts anything), opens a window, and pushes. Anything that still stops
+#     it SAYS WHY in one line and leaves the stamp alone, so the next apply
+#     tries again.
 #   * An app with no window open (no session) still gets the settings, but
 #     takes no client action until it has a window: the hook opens one
 #     (client.window.new) and, only if the app refuses AND the server has no
@@ -40,15 +42,70 @@ want="{{ printf "%s%s%s" (.rexSettings | toJson) (include ".chezmoidata/theme.ya
 stamp="${XDG_STATE_HOME:-$HOME/.local/state}/rex/settings-applied"
 [ "$(cat "$stamp" 2>/dev/null || true)" = "$want" ] && exit 0
 
-{{ includeTemplate "rex-bin.sh.tmpl" . }}
-# From here on Rex is installed and the settings have not landed yet: every
-# skip says why in one line (a silent skip cost the work laptop a round trip
-# to diagnose), and leaves the stamp alone so the next apply tries again.
-later="the next 'chezmoi apply' with the Rex app open pushes them"
+# From here on the settings have not landed yet: every skip says why in one
+# line (a silent skip cost the work laptop a round trip to diagnose), and
+# leaves the stamp alone so the next apply tries again.
+later="the next 'chezmoi apply' pushes them"
 command -v jq >/dev/null 2>&1 || { echo "⏭️  Rex app settings not applied: jq is not installed; $later." >&2; exit 0; }
 
+{{ if eq .chezmoi.os "darwin" -}}
+defaults="${REX_DEFAULTS_BIN:-defaults}"
+remote_control_on() {
+  if [ "$("$defaults" read com.superlogical.rex rex.client.remoteControl 2>/dev/null || true)" != 1 ]; then
+    "$defaults" write com.superlogical.rex rex.client.remoteControl -bool true 2>/dev/null \
+      && echo "🔓  Turned on Remote Control in the Rex app."
+  fi
+  return 0
+}
+
+# LAUNCH REX when it is installed but not running. A fresh Mac is exactly
+# that: Rex.app installed by hand, never or no longer open — and the apply is
+# the one chance to set it up without anyone touching the app (the work
+# laptop, 2026-11-30: closing its last window had quit it, and the apply
+# could only say so). So with the settings not yet landed and no local app
+# connected, open the app in the background — Remote Control on first, so it
+# starts already taking actions — and wait for it to connect (default 60 x
+# 0.5 s; a first launch also unpacks the server, which is where the CLI
+# lives). Once the stamp is current this never runs again.
+# Seams: $REX_APP_PATH (where Rex.app is), $REX_OPEN_BIN (`open`).
+rex_app="${REX_APP_PATH-}"
+if [ -z "${REX_APP_PATH+set}" ]; then
+  for d in /Applications/Rex.app "$HOME/Applications/Rex.app"; do
+    [ -d "$d" ] && { rex_app="$d"; break; }
+  done
+fi
+find_cli() {
+  for c in "${MUX_REX_BIN:-}" "$(command -v rex 2>/dev/null || true)" "$HOME/{{ .rexAppCli }}"; do
+    [ -n "$c" ] && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }
+  done
+  return 1
+}
+app_up() {
+  c="$(find_cli)" || return 1
+  "$c" --autostart=false client ls --json 2>/dev/null | jq -e '
+    [(.clients? // .)[]?
+     | select(.info.kind? == "app" and .info.platform? == "macos"
+              and .connection_state? == "connected" and .principal.transport? == "unix")]
+    | length > 0' >/dev/null 2>&1
+}
+if [ -n "$rex_app" ] && [ -d "$rex_app" ] && ! app_up; then
+  remote_control_on
+  if "${REX_OPEN_BIN:-open}" -g "$rex_app" >/dev/null 2>&1; then
+    echo "🚀  Launched Rex to apply its settings."
+    i=0
+    until app_up; do
+      i=$((i + 1))
+      [ "$i" -lt "${REX_LAUNCH_WAIT_STEPS:-60}" ] || break
+      sleep "${REX_LAUNCH_WAIT_STEP:-0.5}"
+    done
+  fi
+fi
+{{ end -}}
+
+{{ includeTemplate "rex-bin.sh.tmpl" . }}
+
 clients="$("$rex" --autostart=false client ls --json 2>/dev/null)" \
-  || { echo "⏭️  Rex app settings not applied: no Rex server is running; $later." >&2; exit 0; }
+  || { echo "⏭️  Rex app settings not applied: could not reach the Rex server; $later." >&2; exit 0; }
 
 # "<client id> <a session it shows, or ->" per local, connected Mac app. An
 # app with no window open shows no session — Rex.app launched with its
@@ -59,14 +116,10 @@ targets="$(printf '%s' "$clients" | jq -r '
   | select(.info.kind? == "app" and .info.platform? == "macos"
            and .connection_state? == "connected" and .principal.transport? == "unix")
   | "\(.client_id) \((.session_ids // [])[0] // "-")"' 2>/dev/null)" || targets=""
-[ -n "$targets" ] || { echo "⏭️  Rex app settings not applied: the Rex app is not open on this Mac; $later." >&2; exit 0; }
+[ -n "$targets" ] || { echo "⏭️  Rex app settings not applied: the Rex app is not running on this Mac; $later." >&2; exit 0; }
 
 {{ if eq .chezmoi.os "darwin" -}}
-defaults="${REX_DEFAULTS_BIN:-defaults}"
-if [ "$("$defaults" read com.superlogical.rex rex.client.remoteControl 2>/dev/null || true)" != 1 ]; then
-  "$defaults" write com.superlogical.rex rex.client.remoteControl -bool true 2>/dev/null \
-    && echo "🔓  Turned on Remote Control in the Rex app."
-fi
+remote_control_on
 {{ end -}}
 
 # Rex's own error from the last refused call, so a warning explains itself.

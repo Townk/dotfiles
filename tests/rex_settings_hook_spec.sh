@@ -43,12 +43,23 @@ EOS
       '*settings_apply*) n=$(cat "$STUB_DIR/settle" 2>/dev/null || echo "${STUB_SETTLE:-0}"); if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$STUB_DIR/settle"; echo "Error: settings_apply ran, but client action 1 of 17, client.theme.import, failed: Rex has no window to act in." >&2; exit 1; fi; [ "${STUB_DO:-ok}" = ok ] || { echo "Error: refused (test)" >&2; exit 1; } ;;' \
       '*client.window.new*) [ "${STUB_WIN:-ok}" = ok ] || { echo "Error: Rex has no window to act in." >&2; exit 1; }; [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;' \
       '*" new Main "*) [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;'
-    # `defaults read` answers $STUB_RC (empty: the key is absent, exit 1).
-    # On by default; the Remote Control examples say otherwise.
+    # `defaults read` answers $STUB_RC (empty: the key is absent, exit 1)
+    # until a `write`, which it remembers, as the real one does. On by
+    # default; the Remote Control examples say otherwise.
     spec_stub "$SH_TMP" defaults \
-      'case "$1" in read) [ -n "${STUB_RC:-}" ] || exit 1; echo "$STUB_RC" ;; esac'
+      'case "$1" in' \
+      '  read) if [ -f "$STUB_DIR/rc" ]; then cat "$STUB_DIR/rc"; else [ -n "${STUB_RC:-}" ] || exit 1; echo "$STUB_RC"; fi ;;' \
+      '  write) echo 1 >"$STUB_DIR/rc" ;;' \
+      'esac'
     STUB_RC=1
     export STUB_RC
+    # `open -g <app>` brings the app up by swapping in clients.launched.json
+    # (when an example provides one); exits 1 with STUB_OPEN=fail.
+    spec_stub "$SH_TMP" open \
+      '[ "${STUB_OPEN:-ok}" = ok ] || exit 1' \
+      '[ ! -f "$STUB_DIR/clients.launched.json" ] || cp "$STUB_DIR/clients.launched.json" "$STUB_DIR/clients.json"'
+    # No Rex.app unless an example installs one (SH_APP).
+    SH_APP=
   }
   BeforeEach 'setup'
 
@@ -56,6 +67,7 @@ EOS
     env HOME="$SH_TMP/home" XDG_STATE_HOME="$SH_TMP/home/.local/state" \
       MUX_REX_BIN="${1-$SH_TMP/rex}" REX_DEFAULTS_BIN="$SH_TMP/defaults" \
       REX_WINDOW_WAIT_STEPS=3 REX_WINDOW_WAIT_STEP=0 REX_APPLY_RETRIES=2 REX_APPLY_STEP=0 \
+      REX_APP_PATH="$SH_APP" REX_OPEN_BIN="$SH_TMP/open" REX_LAUNCH_WAIT_STEPS=3 REX_LAUNCH_WAIT_STEP=0 \
       sh "$SH_TMP/hook.sh"
     print -r -- "rc=$?"
   }
@@ -82,6 +94,73 @@ EOS
     The output should equal "🎛️  Applied the Rex app settings.
 rc=0
 --autostart=false -C client:mac do -s session:a settings_apply"
+  End
+
+  # The work laptop, 2026-11-30, third try: closing Rex's last window had
+  # quit it, and the apply could only report "no server". On a fresh Mac the
+  # apply is the one chance to set Rex up, so it starts the app itself.
+  Describe 'Rex installed but not running'
+    installed() {
+      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"
+      # Before the launch only a CLI client is there; after it, the app.
+      print -r -- '{"clients":[{"client_id":"client:cli","info":{"kind":"cli","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected"}]}' >"$SH_TMP/clients.json"
+      print -r -- "$SH_CLIENTS" >"$SH_TMP/clients.launched.json"
+    }
+    opens() { spec_stub_calls "$SH_TMP" open; }
+
+    It 'launches the app in the background, waits for it, and pushes'
+      installed
+      run() { hook; opens; calls | grep settings_apply; stamp | grep -c -E '^[0-9a-f]{64}$'; }
+      When call run
+      The output should equal "🚀  Launched Rex to apply its settings.
+🎛️  Applied the Rex app settings.
+rc=0
+-g $SH_TMP/Rex.app
+--autostart=false -C client:mac do -s session:a settings_apply
+1"
+    End
+
+    It 'turns Remote Control on before the launch'
+      installed
+      export STUB_RC=
+      When call hook
+      The line 1 of output should equal "🔓  Turned on Remote Control in the Rex app."
+      The line 2 of output should equal "🚀  Launched Rex to apply its settings."
+      The line 3 of output should equal "🎛️  Applied the Rex app settings."
+    End
+
+    It 'never launches an app that is already running'
+      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"
+      run() { hook >/dev/null; opens | wc -l | tr -d ' '; }
+      When call run
+      The output should equal "0"
+    End
+
+    It 'never launches once the stamp is current'
+      installed
+      run() { hook >/dev/null; : >"$SH_TMP/open.log"; hook >/dev/null; wc -l <"$SH_TMP/open.log" | tr -d ' '; }
+      When call run
+      The output should equal "0"
+    End
+
+    It 'launches nothing where Rex.app is not installed, and says the app is not running'
+      print -r -- '{"clients":[]}' >"$SH_TMP/clients.json"
+      run() { hook; opens | wc -l | tr -d ' '; }
+      When call run
+      The output should equal "rc=0
+0"
+      The error should include "the Rex app is not running"
+    End
+
+    It 'gives up when the launched app never connects, without a stamp'
+      installed; rm -f "$SH_TMP/clients.launched.json"
+      run() { hook; stamp; }
+      When call run
+      The output should equal "🚀  Launched Rex to apply its settings.
+rc=0
+none"
+      The error should include "the Rex app is not running"
+    End
   End
 
   # The work laptop, 2026-11-30: Rex.app launched with its first-run wizard
@@ -144,15 +223,16 @@ rc=0
 1"
     End
 
-    # Each round tries all three routes (shown session, none, each server one).
+    # Each round tries every route: the shown session, then none (no server
+    # sessions here, which keeps the example inside its time budget).
     It 'stops retrying after its limit, quoting Rex, without a stamp'
-      fresh
+      fresh; no_sessions
       export STUB_SETTLE=99
       run() { hook 2>/dev/null; applies; stamp; }
       When call run
       The output should equal "🪟  Opened a Rex window to apply the settings in.
 rc=0
-6
+4
 none"
     End
 
@@ -265,7 +345,7 @@ rc=0
     export STUB_SERVER=down
     When call hook
     The output should equal "rc=0"
-    The error should include "no Rex server is running"
+    The error should include "could not reach the Rex server"
   End
 
   It 'is a silent no-op on a machine without rex'
@@ -279,7 +359,7 @@ rc=0
     When call run
     The output should equal "rc=0
 0"
-    The error should include "the Rex app is not open"
+    The error should include "the Rex app is not running"
   End
 
   It 'says the next apply retries when the app refuses, without failing the apply'
