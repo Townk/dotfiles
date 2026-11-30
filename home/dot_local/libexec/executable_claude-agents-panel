@@ -1153,8 +1153,25 @@ def context_bar(tokens, window, room):
 
 
 # How long the panel waits, once one of its dialogs is down, for its focus to
-# come back before it takes the click that closed the dialog as leaving.
+# come back before it takes the click that closed the dialog as leaving. Only
+# for when Rex cannot say where the focus went (see focus_elsewhere).
 REFOCUS_WAIT = 1.0
+
+
+def focus_elsewhere():
+    """Whether Rex has put the focus of the panel's window on another block:
+    where the click that cancelled one of its dialogs landed. By the time the
+    dialog is down Rex has settled it: Esc gives the panel its focus back. A
+    focus Rex cannot place (another window, a failed query) is not elsewhere."""
+    if not SELF_BLOCK:
+        return False
+    blocks = (run_json(["rex", "block", "ls", "-s", SELF_BLOCK, "--json"]) or {}).get("blocks") or []
+    window = next((b.get("window_id") for b in blocks if b.get("block_id") == SELF_BLOCK), None)
+    if not window:
+        return False
+    windows = (run_json(["rex", "window", "ls", "-s", SELF_BLOCK, "--json"]) or {}).get("windows") or []
+    focused = next((w.get("focused_block_id") for w in windows if w.get("window_id") == window), None)
+    return bool(focused) and focused != SELF_BLOCK
 
 
 class Panel:
@@ -1388,8 +1405,10 @@ class Panel:
             try:
                 code, out = ask_float(snippet, *args)
             finally:
+                # A click elsewhere closes the panel now; otherwise give the
+                # focus a moment to come back.
+                self.refocus_by = time.time() + (0 if focus_elsewhere() else REFOCUS_WAIT)
                 self.mode = "list"
-                self.refocus_by = time.time() + REFOCUS_WAIT
                 self.dirty.set()
                 if closed:
                     closed()

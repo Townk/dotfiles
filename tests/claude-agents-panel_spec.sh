@@ -399,6 +399,7 @@ def fake(snippet, *args):
     p.on_key("focus-out")  # the float takes focus
     return 130, ""         # ...and is cancelled: Esc, or a click outside
 panel.ask_float = fake
+panel.focus_elsewhere = lambda: False  # Rex cannot say where the focus went
 p.on_key("r"); settle()
 print(p.gone_elsewhere(time.time()), p.gone_elsewhere(time.time() + 5))
 p.on_key("focus-in")       # Rex gave the panel its focus back
@@ -406,6 +407,46 @@ print(p.gone_elsewhere(time.time() + 5))'
       }
       When call after
       The output should equal "False True
+False"
+    End
+
+    It 'closes at once after its dialog when Rex shows the focus on another block'
+      clicked() {
+        panel_py "$PANEL_HARNESS"'import time
+def fake(snippet, *args):
+    p.on_key("focus-out")
+    return 130, ""
+panel.ask_float = fake
+panel.focus_elsewhere = lambda: True
+p.on_key("r"); settle()
+print(p.gone_elsewhere(time.time()))'
+      }
+      When call clicked
+      The output should equal "True"
+    End
+
+    It 'finds the focus elsewhere only when its window focuses another block'
+      where() {
+        panel_py 'me, win = "block:me", "window:w"
+def answer(focused, mine=win):
+    def fake(argv, timeout=8):
+        if argv[1] == "block":
+            return {"blocks": [{"block_id": me, "window_id": mine}]}
+        return {"windows": [{"window_id": "window:other", "focused_block_id": "block:x"},
+                            {"window_id": win, "focused_block_id": focused}]}
+    panel.run_json = fake
+panel.SELF_BLOCK = me
+answer("block:chat"); print(panel.focus_elsewhere())
+answer(me); print(panel.focus_elsewhere())
+answer(None); print(panel.focus_elsewhere())
+answer("block:chat", mine=None); print(panel.focus_elsewhere())
+panel.SELF_BLOCK = ""; print(panel.focus_elsewhere())'
+      }
+      When call where
+      The output should equal "True
+False
+False
+False
 False"
     End
 
