@@ -37,8 +37,10 @@ EOS
     # error of Rex's shape. A window opened (client.window.new, or `new Main`
     # making the first session) shows by swapping in clients.after.json; with
     # STUB_WIN=refused the app refuses the window the way a windowless one does.
+    # STUB_SETTLE=N: the first N settings_apply calls get "no window", as a
+    # just-opened window does on a real app before it settles.
     spec_fake_rex "$SH_TMP" \
-      '*settings_apply*) [ "${STUB_DO:-ok}" = ok ] || { echo "Error: refused (test)" >&2; exit 1; } ;;' \
+      '*settings_apply*) n=$(cat "$STUB_DIR/settle" 2>/dev/null || echo "${STUB_SETTLE:-0}"); if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$STUB_DIR/settle"; echo "Error: settings_apply ran, but client action 1 of 17, client.theme.import, failed: Rex has no window to act in." >&2; exit 1; fi; [ "${STUB_DO:-ok}" = ok ] || { echo "Error: refused (test)" >&2; exit 1; } ;;' \
       '*client.window.new*) [ "${STUB_WIN:-ok}" = ok ] || { echo "Error: Rex has no window to act in." >&2; exit 1; }; [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;' \
       '*" new Main "*) [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;'
     # `defaults read` answers $STUB_RC (empty: the key is absent, exit 1).
@@ -53,7 +55,8 @@ EOS
   hook() {
     env HOME="$SH_TMP/home" XDG_STATE_HOME="$SH_TMP/home/.local/state" \
       MUX_REX_BIN="${1-$SH_TMP/rex}" REX_DEFAULTS_BIN="$SH_TMP/defaults" \
-      REX_WINDOW_WAIT_STEPS=3 REX_WINDOW_WAIT_STEP=0 sh "$SH_TMP/hook.sh"
+      REX_WINDOW_WAIT_STEPS=3 REX_WINDOW_WAIT_STEP=0 REX_APPLY_RETRIES=2 REX_APPLY_STEP=0 \
+      sh "$SH_TMP/hook.sh"
     print -r -- "rc=$?"
   }
   calls() { spec_stub_calls "$SH_TMP" rex; }
@@ -108,7 +111,7 @@ rc=0
       export STUB_WIN=refused
       run() { hook; calls | grep -E 'new Main|settings_apply'; }
       When call run
-      The output should equal "🪟  Opened a Rex window to apply the settings in.
+      The output should equal "🪟  Made Rex's first session (Main) to apply the settings in.
 🎛️  Applied the Rex app settings.
 rc=0
 --autostart=false new Main
@@ -125,6 +128,32 @@ rc=0
 none"
       The error should include "Could not open a Rex window"
       The error should include "Rex has no window to act in."
+    End
+
+    # The work laptop, 2026-11-30, second try: the window opened and the app
+    # listed its session, but the push right after still got "no window".
+    It 'retries the push while the window it just opened settles'
+      fresh
+      export STUB_SETTLE=3
+      run() { hook; applies; stamp | grep -c -E '^[0-9a-f]{64}$'; }
+      When call run
+      The output should equal "🪟  Opened a Rex window to apply the settings in.
+🎛️  Applied the Rex app settings.
+rc=0
+4
+1"
+    End
+
+    # Each round tries all three routes (shown session, none, each server one).
+    It 'stops retrying after its limit, quoting Rex, without a stamp'
+      fresh
+      export STUB_SETTLE=99
+      run() { hook 2>/dev/null; applies; stamp; }
+      When call run
+      The output should equal "🪟  Opened a Rex window to apply the settings in.
+rc=0
+6
+none"
     End
 
     It 'gives up when the app never shows the window, and the next apply retries'
@@ -167,6 +196,14 @@ none"
 none
 1
 1"
+  End
+
+  It 'never retries a "no window" refusal from an app that already had one'
+    export STUB_SETTLE=99
+    run() { hook 2>/dev/null; applies; }
+    When call run
+    The output should equal "rc=0
+3"
   End
 
   It 'does not stamp a push the app refused, so the next apply retries'
