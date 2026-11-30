@@ -360,11 +360,35 @@ print(panel.new_agent_argv(got["prompt"], got["model"]))'
 p.on_key("n"); settle()
 snippet, args, mode = asked[0]
 print(snippet.startswith("mux::form --json"), mode, p.mode, did, os.path.exists(args[0]))
-print("--draft" in snippet, args[1] == panel.DRAFT)'
+print("--draft" in snippet, args[1] == panel.NEW_AGENT_DRAFT)'
       }
       When call cancelled
       The output should equal "True dialog list [] False
 True True"
+    End
+
+    # The status line's "something typed there" message and the N form's draft
+    # file are different things: neither may stand in for the other.
+    It 'keeps its typed-text message apart from the new-agent draft file'
+      When call panel_py 'print(panel.DRAFT.startswith("It has something typed"), panel.NEW_AGENT_DRAFT.endswith("new-agent.json"))'
+      The output should equal "True True"
+    End
+
+    # troupe drops the draft on any submit; when the panel then refuses the
+    # answer (a mistyped folder), it puts the answer back as the draft.
+    It 'puts a refused answer back as the draft, so a typo loses nothing'
+      refused() {
+        panel_py "$PANEL_HARNESS"'import tempfile
+panel.NEW_AGENT_DRAFT = os.path.join(tempfile.mkdtemp(), "d", "new-agent.json")
+sent = {"cwd": "/nonexistent/x", "model": "opus", "prompt": "a long prompt"}
+answer(0, json.dumps(sent))
+p.on_key("n"); settle()
+print(p.message, did, p.leaving)
+print(json.load(open(panel.NEW_AGENT_DRAFT)) == sent)'
+      }
+      When call refused
+      The output should equal "No such folder: /nonexistent/x [] False
+True"
     End
 
     # A new agent opens in a tab of its own, attached, as Enter opens one: the
@@ -507,12 +531,16 @@ False"
 fl = lambda data: panel.focus_left("session:s", "window:w", data)
 print(fl(tabs("window:w", "block:me")), fl(tabs("window:w", "block:dialog")))  # ours
 print(fl(tabs("window:w", "block:chat")), fl(tabs("window:other", "block:me")))  # left
-print(fl({}), fl(tabs("window:w", None)), panel.focus_left("", "window:w", tabs("window:w", "block:chat")))'
+print(fl({}), fl(tabs("window:w", None)), panel.focus_left("", "window:w", tabs("window:w", "block:chat")))
+# For a dialog, a click on the panel itself (its owner) is leaving the dialog.
+print(panel.focus_left("session:s", "window:w", tabs("window:w", "block:me"), owner="block:me"),
+      panel.focus_left("session:s", "window:w", tabs("window:w", "block:dialog"), owner="block:me"))'
       }
       When call where
       The output should equal "False False
 True True
-False False False"
+False False False
+True False"
     End
 
     It 'answers the focus check from the command line: 0 when the focus left'
@@ -523,11 +551,13 @@ False False False"
         other='{"active_window_id":"window:o","windows":[]}'
         STUB_TABS="$other" PATH="$stub:$PATH" python3 "$PANEL" --focus-left session:s window:w; echo "left=$?"
         STUB_TABS="$mine" PATH="$stub:$PATH" python3 "$PANEL" --focus-left session:s window:w; echo "left=$?"
+        STUB_TABS="$mine" PATH="$stub:$PATH" python3 "$PANEL" --focus-left session:s window:w block:me; echo "left=$?"
         rm -rf "$stub"
       }
       When call cli
       The output should equal "left=0
-left=1"
+left=1
+left=0"
     End
 
     It 'asks its dialogs to cancel on a blur only when the focus left, and to signal it'
@@ -535,10 +565,11 @@ left=1"
         panel_py 'seen = []
 panel.mux = lambda snippet, *args, **kw: (seen.append(snippet), (0, ""))[1]
 panel.HOME_TAB = ("session:s", "window:w")
+panel.SELF_BLOCK = "block:me"
 panel.ask_float("mux::line x")
 print("export TROUPE_CANCEL_ON_BLUR=1" in seen[0])
 print(("export TROUPE_BLUR_CMD=%s" % repr("kill -USR1 %d" % os.getpid())) in seen[0])
-print("export TROUPE_BLUR_CHECK=" in seen[0] and "--focus-left session:s window:w" in seen[0])'
+print("export TROUPE_BLUR_CHECK=" in seen[0] and "--focus-left session:s window:w block:me" in seen[0])'
       }
       When call blur
       The output should equal "True

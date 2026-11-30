@@ -691,7 +691,8 @@ def ask_float(snippet, *args):
     check = ""
     if HOME_TAB[0] and HOME_TAB[1]:
         check = "export TROUPE_BLUR_CHECK=%s\n" % shlex.quote(" ".join(shlex.quote(a) for a in (
-            sys.executable, os.path.abspath(__file__), "--focus-left", *HOME_TAB)))
+            sys.executable, os.path.abspath(__file__), "--focus-left", *HOME_TAB,
+            *([SELF_BLOCK] if SELF_BLOCK else []))))
     return mux("_mux::widgets_float || exit %d\nexport TROUPE_CANCEL_ON_BLUR=1\n"
                "export TROUPE_BLUR_CMD='kill -USR1 %d'\n%s%s" % (NO_FLOAT, os.getpid(), check, snippet), *args,
                timeout=600,
@@ -1192,18 +1193,32 @@ FOCUS_POLL = 0.5
 
 # Where the N form keeps what was typed until it is submitted (troupe form
 # --draft): Esc, a click away, the app quitting all leave it.
-DRAFT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"),
-                     "claude-agents-panel", "new-agent.json")
+NEW_AGENT_DRAFT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"),
+                               "claude-agents-panel", "new-agent.json")
 
 
-def focus_left(session, window, data=None):
+def keep_draft(answer):
+    """Write a form answer (troupe's --json, the draft's own shape) back as the
+    N form's draft, through a temp file and a rename. Best effort."""
+    try:
+        os.makedirs(os.path.dirname(NEW_AGENT_DRAFT), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(NEW_AGENT_DRAFT), prefix=".draft-")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(answer.strip())
+        os.replace(tmp, NEW_AGENT_DRAFT)
+    except OSError:
+        pass
+
+
+def focus_left(session, window, data=None, owner=""):
     """Whether the focus moved elsewhere in the panel's OS window: another tab
     is shown, or the panel's tab focuses one of its tiled panes. The panel and
     its dialogs are floats, so a float holding the focus is still the panel's.
     Another app or another OS window changes neither, so it is not leaving
-    (that is what a focus report cannot tell). data is `rex window ls --json`
-    for the session, queried when not given; anything Rex cannot say is not
-    leaving."""
+    (that is what a focus report cannot tell). owner: a block that counts as
+    elsewhere although it is a float; for a dialog, the panel itself (a click
+    on the panel leaves the dialog). data is `rex window ls --json` for the
+    session, queried when not given; anything Rex cannot say is not leaving."""
     if not session or not window:
         return False
     if data is None:
@@ -1217,6 +1232,8 @@ def focus_left(session, window, data=None):
     focused = (tab or {}).get("focused_block_id")
     if not focused:
         return False
+    if owner and focused == owner:
+        return True
     for layer in tab.get("layers") or []:
         if any(b.get("block_id") == focused for b in layer.get("blocks") or []):
             return layer.get("kind") == "tiled"
@@ -1484,12 +1501,16 @@ class Panel:
                 return None
             wanted, error = parse_new_agent(out)
             if error:
+                # troupe dropped the draft on the submit; this answer is not
+                # taken, so it becomes the draft again (a mistyped folder
+                # must not cost the prompt).
+                keep_draft(out)
                 return error
             # The new agent opens in a tab of its own, as Enter opens one.
             new_detached(wanted, self.my_session)
             self.leaving = True
             return None
-        self.dialog('mux::form --json --title "New agent" --draft "$2" --spec "$1"', (path, DRAFT), answered,
+        self.dialog('mux::form --json --title "New agent" --draft "$2" --spec "$1"', (path, NEW_AGENT_DRAFT), answered,
                     closed=lambda: os.remove(path))
 
     def ask_rename(self, a):
@@ -1637,10 +1658,12 @@ def main():
         if error:
             run([os.path.join(HOME, ".local", "bin", "notify"), f"Agents panel: {error}"])
         return
-    if len(sys.argv) == 4 and sys.argv[1] == "--focus-left":
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--focus-left":
         # The dialogs' TROUPE_BLUR_CHECK: exit 0 (cancel) when the focus moved
-        # elsewhere in the panel's window, 1 (keep) otherwise.
-        sys.exit(0 if focus_left(sys.argv[2], sys.argv[3]) else 1)
+        # elsewhere in the panel's window, or onto the panel itself (the
+        # optional owner block); 1 (keep) otherwise.
+        owner = sys.argv[4] if len(sys.argv) == 5 else ""
+        sys.exit(0 if focus_left(sys.argv[2], sys.argv[3], owner=owner) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "--new":
         # The worker new_detached starts; the panel is gone.
         error = new_agent(json.loads(sys.argv[2]), sys.argv[3])
