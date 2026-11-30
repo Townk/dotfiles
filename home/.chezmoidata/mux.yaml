@@ -160,6 +160,10 @@ rexSettings:
   - {action: client.setting.interface.active_panes.active_border_animation, value: fade}
   # Selecting text copies it, as Ghostty's `copy-on-select = clipboard` did.
   - {action: client.setting.terminal.selection.copy_on_select, value: true}
+  # Programs' colours are drawn as sent: "Improve Text Contrast" lightens
+  # dark text (never line characters), so a folder or hint drawn in the
+  # separator's colour came out lighter than the separator beside it.
+  - {action: client.setting.terminal.colors.contrast, value: false}
   # Both Option keys send Alt, as Ghostty's `macos-option-as-alt = true` did.
   - {action: client.setting.terminal.keyboard.option, value: sends_alt}
   # The terminal colours are chezmoi's theme, as in Ghostty: settings_apply
