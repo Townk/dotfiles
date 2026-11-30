@@ -117,4 +117,29 @@ Describe 'run-shellspec.sh'
     The output should not include 'run-shellspec:'
     The error should include 'run-shellspec: 1 examples'
   End
+
+  # Run from a shell, the specs must not see its terminal: a spec that read
+  # it from a background job stopped the whole run (`suspended (tty input)`),
+  # and specs that saw a tty failed where an agent's or CI's run passes. A
+  # fake shellspec reports what it can reach, run under a pty (with_tty).
+  It 'gives the specs no terminal, even run from one'
+    reach() {
+      bin="$PROJ/bin"; mkdir -p "$bin"
+      { echo '#!/bin/sh'
+        echo '[ -t 0 ] && echo "stdin: tty" || echo "stdin: not a tty"'
+        echo '(: </dev/tty) 2>/dev/null && echo "/dev/tty: open" || echo "/dev/tty: none"'
+        echo 'echo "colour: ${FORCE_COLOR:-unset} $*"'
+        echo 'echo "1 example, 0 failures"'
+      } > "$bin/shellspec"
+      chmod +x "$bin/shellspec"
+      with_tty env RUN_SHELLSPEC_BIN="$bin/shellspec" SPEC_RUN_TOAST=0 zsh -f "$RUNNER" 2>/dev/null |
+        tr -d '\r' | grep -oE '(stdin|/dev/tty|colour): [a-z -]+'
+    }
+    When call reach
+    # Colour for shellspec's own report through --color, never FORCE_COLOR:
+    # every spec would inherit that (python 3.13 colours its tracebacks).
+    The output should equal "stdin: not a tty
+/dev/tty: none
+colour: unset --color"
+  End
 End

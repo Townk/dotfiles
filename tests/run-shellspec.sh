@@ -147,13 +147,32 @@ profile=$SPEC_PROFILE_DIR/examples.tsv
 trap 'rm -f "$log" "$out"; [[ -n $own_profile ]] && rm -rf "$own_profile"' EXIT
 
 # stdout is teed through $out to read the summary from, which makes it a pipe;
-# keep shellspec's colours on a terminal (NO_COLOR still wins inside shellspec).
-[[ -t 1 && -z ${NO_COLOR-} ]] && export FORCE_COLOR=${FORCE_COLOR:-1}
+# keep shellspec's colours on a terminal with its own --color (NO_COLOR still
+# wins). Not FORCE_COLOR: exported, every spec inherited it, and python 3.13
+# then coloured the tracebacks specs match as plain text.
+color=()
+[[ -t 1 && -z ${NO_COLOR-} ]] && color=(--color)
+
+# No terminal for the specs. Run from a shell, shellspec and everything under
+# it would share that shell's controlling terminal: specs then saw a tty on
+# /dev/tty and stdin that an agent's or CI's run never has (failing ones that
+# pass there), and one reading it from a background job stopped the whole run
+# (`suspended (tty input)`). In a session of its own, with stdin from
+# /dev/null, no spec can reach the terminal: every run is the hermetic one.
+# Output still goes where it went. A spec that needs a terminal makes its own
+# (script(1), a pty). setsid(1) where it exists (Linux); perl's otherwise.
+no_tty() {
+  if (( $+commands[setsid] )); then
+    setsid "$@"
+  else
+    perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@"
+  fi
+}
 
 # stdout goes straight through and is kept in $out; stderr is shown as it
 # comes and kept in $log.
 now_ms; start=$REPLY
-{ ${RUN_SHELLSPEC_BIN:-shellspec} "$@" 2>&1 1>&3 3>&- | tee "$log" >&2 } 3>&1 | tee "$out"
+{ no_tty ${RUN_SHELLSPEC_BIN:-shellspec} $color "$@" </dev/null 2>&1 1>&3 3>&- | tee "$log" >&2 } 3>&1 | tee "$out"
 rc=$?
 now_ms; elapsed_ms=$(( REPLY - start )); elapsed=$(( elapsed_ms / 1000 ))
 if (( rc == 0 )) && grep -q 'Aborted with status code' "$log"; then
