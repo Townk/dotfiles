@@ -156,3 +156,5 @@ rexSettings:
   - {action: client.setting.interface.panes.headers, value: hidden}
   - {action: client.setting.interface.panes.density, value: comfortable}
   - {action: client.setting.interface.active_panes.fade, value: both}
+  - {action: client.setting.interface.active_panes.active_border, value: true}
+  - {action: client.setting.interface.active_panes.active_border_animation, value: fade}
