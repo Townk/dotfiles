@@ -36,6 +36,10 @@ set -g allow-passthrough on
 # copy_command (D9): local session → local clipboard; over SSH the write
 # rides up to the typing-side terminal. Clipboard READS stay blocked by
 # the outer terminal, so the reverse-tunnel nvim paste path is untouched.
+# On the Mac this layer is retired: Rex panes never start tmux, and Rex
+# copies and handles OSC 52 itself. It stays for REMOTE tmux, which ssh
+# logins autostart: there it is how a copy reaches Rex (docs/mux-parity.md,
+# "Clipboard: selection, copy mode, OSC 52").
 set -g set-clipboard on
 
 # Capabilities of the OUTER terminals we attach from. WezTerm presents
