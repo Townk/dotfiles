@@ -16,6 +16,13 @@ Describe 'spec_helper clipboard guard'
     The output should equal ''
   End
 
+  # system-clip execs an ABSOLUTE /usr/bin/pbcopy unless PBCOPY_DARWIN_BIN
+  # names another, which PATH cannot shadow.
+  It 'points system-clip at the guard, not /usr/bin/pbcopy'
+    When call printenv PBCOPY_DARWIN_BIN
+    The output should include '.clip-guard/pbcopy'
+  End
+
   # A spec that wants to OBSERVE clipboard writes stubs pbcopy in its own
   # setup; prepending wins over the guard.
   It 'yields to a spec-local pbcopy stub'

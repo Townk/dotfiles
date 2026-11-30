@@ -181,7 +181,9 @@ Describe 'copy: file mode at the machine'
     # tests/spec_helper.sh (spec_real_pasteboard_off).
     Skip if 'writes the REAL clipboard (opt in: SPEC_REAL_PASTEBOARD=1)' spec_real_pasteboard_off
     sentinel="pbcopy-roundtrip-sentinel-$$"
-    roundtrip() { "$CLIENT" copy && /usr/bin/pbpaste; }
+    # The suite guard points PBCOPY_DARWIN_BIN at its stub; this one example
+    # wants the real /usr/bin/pbcopy.
+    roundtrip() { env -u PBCOPY_DARWIN_BIN "$CLIENT" copy && /usr/bin/pbpaste; }
     Data "$sentinel"
     When call roundtrip
     The status should be success

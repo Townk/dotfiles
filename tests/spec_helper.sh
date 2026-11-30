@@ -125,8 +125,13 @@ spec_helper_own_tmpbase() {
 # wants to OBSERVE clipboard writes stubs pbcopy in its own setup, and that
 # prepend wins over this one. tests/spec_clipboard_guard_spec.sh pins it.
 #
-# The guard cannot shadow an ABSOLUTE /usr/bin/pbcopy, so the few examples that
-# exist to round-trip the real pasteboard are opt-in instead:
+# PATH cannot shadow an ABSOLUTE /usr/bin/pbcopy. system-clip (behind the
+# pbcopy trampoline) execs exactly that on macOS unless PBCOPY_DARWIN_BIN names
+# another, so the guard points that at its stub too: without it, the
+# pbcopy-files "no args" example put pbcopy-no-arg-sentinel-<pid> in the
+# human's clipboard history on every run (197 rows, 2026-11-27..29). The few
+# examples that exist to round-trip the real pasteboard are opt-in, and clear
+# PBCOPY_DARWIN_BIN themselves:
 #   Skip if 'writes the REAL clipboard (opt in: SPEC_REAL_PASTEBOARD=1)' spec_real_pasteboard_off
 spec_real_pasteboard_off() { [ "${SPEC_REAL_PASTEBOARD:-}" != 1 ]; }
 spec_helper_clipboard_guard() {
@@ -134,7 +139,8 @@ spec_helper_clipboard_guard() {
   printf '#!/bin/sh\ncat >/dev/null\n' >"$SPEC_HELPER_TMPBASE/.clip-guard/pbcopy"
   chmod +x "$SPEC_HELPER_TMPBASE/.clip-guard/pbcopy"
   PATH="$SPEC_HELPER_TMPBASE/.clip-guard:$PATH"
-  export PATH
+  PBCOPY_DARWIN_BIN="$SPEC_HELPER_TMPBASE/.clip-guard/pbcopy"
+  export PATH PBCOPY_DARWIN_BIN
 }
 # Never fails and never writes to stderr: shellspec reports anything an
 # after-all hook prints there as an error ("0 failures, 1 error"). One `rm -rf`
