@@ -280,12 +280,38 @@ def answer(code, out):
     panel.ask_float = fake
 panel.rename_agent = lambda a, text: did.append(("rename", a["id"], text)) or "renamed"
 panel.kill_agent = lambda a: did.append(("kill", a["id"])) or "killed"
-panel.new_agent = lambda prompt, cwd, model=None: did.append(("new", prompt, cwd, model)) or "started"
+p.my_session = "session:me"
+panel.new_detached = lambda wanted, session: did.append(("new", wanted, session))
 def settle():
     for t in threading.enumerate():
         if t is not threading.current_thread():
             t.join(5)
 '
+
+  # The folder the panel was opened for (where N starts a new agent) sits
+  # under the title's rule, darker than the hints but lighter than the rule,
+  # home as ~.
+  It 'shows the folder it was opened for under the title rule, between its colour and the hints'
+    drawn() {
+      panel_py 'import io, re, threading
+panel.HOME = "/Users/x"
+os.get_terminal_size = lambda *a: os.terminal_size((60, 20))
+p = panel.Panel.__new__(panel.Panel)
+p.start_cwd, p.mode, p.message, p.message_until, p.scroll = "/Users/x/Projects/app", "list", "", 0, 0
+p.lock, p.agents, p.loaded, p.selected_key, p.expanded = threading.Lock(), [], True, None, set()
+buf, sys.stdout = io.StringIO(), io.StringIO()
+p.draw()
+raw = sys.stdout.getvalue()
+text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "\n", sys.stdout.getvalue())
+sys.stdout = sys.__stdout__
+lines = [t.strip() for t in text.split("\n") if t.strip()]
+drawn = "38;2;" + panel.rgb(panel.THEME["folder"]) + "m ~/Projects/app"
+T = panel.THEME
+print(lines[0], "|", lines[2][:3], "|", lines[3], "|", drawn in raw, T["rule"] < T["folder"] < T["hint"])'
+    }
+    When call drawn
+    The output should equal "▓▓▓ Agents | ━━━ | ~/Projects/app | True True"
+  End
 
   Describe 'asking through troupe dialogs'
     It 'offers a new agent the start folder, the five model choices and an empty prompt'
@@ -339,14 +365,43 @@ print(snippet.startswith("mux::form --json"), mode, p.mode, did, os.path.exists(
       The output should equal "True dialog list [] False"
     End
 
-    It 'starts the agent the form describes'
+    # A new agent opens in a tab of its own, attached, as Enter opens one: the
+    # panel hands it to a worker and closes, rather than leaving it to be found
+    # in the list.
+    It 'opens the agent the form describes in a tab of its own, and closes'
       started() {
         panel_py "$PANEL_HARNESS"'answer(0, json.dumps({"cwd": "~", "model": "sonnet", "prompt": "go"}))
 p.on_key("n"); settle()
-print(did == [("new", "go", os.path.abspath(os.environ["HOME"]), "sonnet")], p.mode, p.message)'
+wanted = {"cwd": os.path.abspath(os.environ["HOME"]), "model": "sonnet", "prompt": "go"}
+print(did == [("new", wanted, "session:me")], p.mode, p.leaving)'
       }
       When call started
-      The output should equal "True list started"
+      The output should equal "True list True"
+    End
+
+    It 'stays open when the form is cancelled'
+      kept() {
+        panel_py "$PANEL_HARNESS"'answer(130, "")
+p.on_key("n"); settle(); print(p.leaving)'
+      }
+      When call kept
+      The output should equal "False"
+    End
+
+    It 'starts the new tab with claude-bg-session, in the folder and on the model asked for'
+      tab() {
+        panel_py 'calls = []
+panel.mux = lambda snippet, *args, **kw: calls.append((snippet, args)) or (0, "")
+print(panel.new_agent({"cwd": "/w", "model": "opus", "prompt": "-v broke"}, "session:me"))
+snippet, args = calls[0]
+print(snippet.startswith("mux::new_tab --session"), args[0], args[2], "claude-bg-session \"$@\"" in args[3], args[4:])
+panel.mux = lambda snippet, *args, **kw: (1, "")
+print(panel.new_agent({"cwd": "/w", "model": None, "prompt": ""}, "session:me"))'
+      }
+      When call tab
+      The output should equal "None
+True session:me /w True ('--model', 'opus', '--', '-v broke')
+Rex could not open a tab"
     End
 
     It 'renames through a line float that holds the current name'

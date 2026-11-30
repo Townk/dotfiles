@@ -1005,9 +1005,28 @@ def new_agent_argv(prompt, model):
     return ["claude", "--bg"] + (["--model", model] if model else []) + (["--", prompt] if prompt.strip() else [])
 
 
-def new_agent(prompt, cwd, model=None):
-    code, _ = run(new_agent_argv(prompt, model), timeout=30, cwd=cwd)
-    return "Started a background agent" if code == 0 else "claude --bg failed"
+# What a new agent's tab runs: the start the zsh `claude` makes inside Rex
+# (claude --bg, then attached in this tab), with ATTACH's guard against a tab
+# that would vanish before its error could be read.
+START = ('start=$(date +%s); ~/.local/libexec/claude-bg-session "$@"; '
+         '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session ended at once. '
+         'Press Enter to close this tab. "; read -r _; }')
+
+
+def new_agent(wanted, my_session):
+    """Start the agent the N form describes in a tab of its own, attached.
+    Returns an error message or None."""
+    args = new_agent_argv(wanted["prompt"], wanted["model"])[2:]  # claude-bg-session adds claude --bg
+    code, _ = mux('mux::new_tab --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "${@:5}"',
+                  my_session, "claude", wanted["cwd"], START, *args)
+    return None if code == 0 else "Rex could not open a tab"
+
+
+def new_detached(wanted, my_session):
+    """new_agent from a process of its own, as open_detached, so the panel can close at once."""
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "--new", json.dumps(wanted), my_session],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
 
 
 # --------------------------------------------------------------------------
@@ -1042,6 +1061,7 @@ def load_theme():
         "title": pick(ui.get("title"), "MAUVE"),
         "rule": pick(ui.get("separator"), "SURFACE0"), "key": pick(ui.get("key"), "WHITE"),
         "hint": pick(ui.get("hint"), "OVERLAY1"), "text": pick(ui.get("fg"), "TEXT"),
+        "folder": palette["SURFACE2"],  # between the rule and the hints
         "dim": palette["SUBTEXT0"], "accent": pick(ui.get("accent"), "MAUVE"),
         "link": pick(ui.get("link"), "BLUE"), "select": pick(ui.get("surface"), "SURFACE0"),
         "box": pick(ui.get("bg_deep"), "CRUST"), "track": pick(ui.get("surface_hi"), "SURFACE1"),
@@ -1183,6 +1203,7 @@ class Panel:
     focused = True
     refocus_by = 0.0  # when a dialog went down unfocused: the deadline for focus to return
     dialog_blurred = False  # its dialog said it lost focus (SIGUSR1, TROUPE_BLUR_CMD)
+    leaving = False  # its work is done elsewhere (a new agent's tab): close
 
     def __init__(self, start_cwd):
         self.start_cwd = start_cwd
@@ -1344,7 +1365,7 @@ class Panel:
             counts = {g: sum(1 for a in self.agents if a["group"] == g) for g in GLYPH}
             body, sel_at, sel_height = self.body_lines(width)
 
-        # Title block: blank, "▓▓▓ Title", ━ rule.
+        # Title block: blank, "▓▓▓ Title", ━ rule, the folder.
         needs = "needs" if counts["blocked"] == 1 else "need"
         summary = f"{counts['blocked']} {needs} you · {counts['working']} working · {counts['idle']} idle"
         title = "▓▓▓ Agents"
@@ -1353,7 +1374,10 @@ class Panel:
         title_segs = [("title", title)] + ([("text", " " * gap), ("hint", summary)] if fits else [])
         # Too narrow for the counts beside the title: they take the line under the rule.
         under = paint([] if fits else [("hint", " " + summary)], width)
-        top = [paint([], width), paint(title_segs, width), paint([("rule", "━" * inner)], width), under]
+        # Under the rule, the folder the panel was opened for (where N starts a
+        # new agent), between the rule's colour and the hints'.
+        folder = paint([("folder", " " + clip(short_dir(self.start_cwd), max(4, inner - 1)))], width)
+        top = [paint([], width), paint(title_segs, width), paint([("rule", "━" * inner)], width), folder, under]
         if not fits:
             top.append(paint([], width))
 
@@ -1432,8 +1456,10 @@ class Panel:
             wanted, error = parse_new_agent(out)
             if error:
                 return error
-            self.say("Starting…", 30)
-            return new_agent(wanted["prompt"], wanted["cwd"], wanted["model"])
+            # The new agent opens in a tab of its own, as Enter opens one.
+            new_detached(wanted, self.my_session)
+            self.leaving = True
+            return None
         self.dialog('mux::form --json --title "New agent" --spec "$1"', (path,), answered,
                     closed=lambda: os.remove(path))
 
@@ -1576,6 +1602,12 @@ def main():
         if error:
             run([os.path.join(HOME, ".local", "bin", "notify"), f"Agents panel: {error}"])
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "--new":
+        # The worker new_detached starts; the panel is gone.
+        error = new_agent(json.loads(sys.argv[2]), sys.argv[3])
+        if error:
+            run([os.path.join(HOME, ".local", "bin", "notify"), f"Agents panel: {error}"])
+        return
     start_cwd = sys.argv[1] if len(sys.argv) > 1 and os.path.isdir(sys.argv[1]) else os.getcwd()
     if not sys.stdin.isatty():
         print(json.dumps(collect("", "", start_cwd, {}), indent=2, default=str))
@@ -1600,7 +1632,7 @@ def main():
             if wake_r in ready:
                 os.read(wake_r, 64)
                 ready.remove(wake_r)
-            if panel.dialog_left():
+            if panel.dialog_left() or panel.leaving:
                 break
             if ready:
                 data = os.read(fd, 4096).decode("utf-8", "ignore")
