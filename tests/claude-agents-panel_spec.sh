@@ -450,15 +450,33 @@ False
 False"
     End
 
-    It 'asks its dialogs to cancel when they lose focus'
+    It 'asks its dialogs to cancel when they lose focus, and to signal it then'
       blur() {
         panel_py 'seen = []
 panel.mux = lambda snippet, *args, **kw: (seen.append(snippet), (0, ""))[1]
 panel.ask_float("mux::line x")
-print("export TROUPE_CANCEL_ON_BLUR=1" in seen[0])'
+print("export TROUPE_CANCEL_ON_BLUR=1" in seen[0])
+print(("export TROUPE_BLUR_CMD=%s" % repr("kill -USR1 %d" % os.getpid())) in seen[0])'
       }
       When call blur
-      The output should equal "True"
+      The output should equal "True
+True"
+    End
+
+    It 'closes with its dialog when the dialog signals it lost focus to another block'
+      signalled() {
+        panel_py "$PANEL_HARNESS"'where = []
+panel.focus_elsewhere = lambda: where.pop(0)
+print(p.dialog_left())                       # no signal: nothing asked
+p.dialog_blurred = True; where[:] = [False]
+print(p.dialog_left(), p.dialog_blurred)     # the click landed on the panel
+p.dialog_blurred = True; where[:] = [True]
+print(p.dialog_left())'
+      }
+      When call signalled
+      The output should equal "False
+False False
+True"
     End
 
     # The panel's canvas is the dialog canvas: a dialog over it would not

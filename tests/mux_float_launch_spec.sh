@@ -555,6 +555,19 @@ measure:1"
 1"
   End
 
+  It '_mux_rx_float hands TROUPE_BLUR_CMD to the layer only when the caller sets it'
+    input::confirm() { print 9; }
+    hook() {
+      _mux_rx_float --type confirm --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(startswith("TROUPE_BLUR_CMD="))) | length' "$STUB_REQ"
+      TROUPE_BLUR_CMD='kill -USR1 42' _mux_rx_float --type confirm --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(startswith("TROUPE_BLUR_CMD="))) | .[]' "$STUB_REQ"
+    }
+    When call hook
+    The output should equal "0
+TROUPE_BLUR_CMD=kill -USR1 42"
+  End
+
   # A picker is fzf, sized to the pane: it never asks to be re-fitted.
   It '_mux_rx_pick_float hands its picker no resize hook'
     hook() {

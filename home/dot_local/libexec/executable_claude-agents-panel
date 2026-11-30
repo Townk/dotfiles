@@ -683,7 +683,10 @@ def ask_float(snippet, *args):
     NO_FLOAT when the shim has no float. The person may take their time.
     """
     # TROUPE_CANCEL_ON_BLUR: a click outside the float cancels it, as Esc does.
-    return mux("_mux::widgets_float || exit %d\nexport TROUPE_CANCEL_ON_BLUR=1\n%s" % (NO_FLOAT, snippet), *args,
+    # TROUPE_BLUR_CMD: and tells the panel the moment it happens (SIGUSR1),
+    # so the panel closes with the dialog, not after its teardown.
+    return mux("_mux::widgets_float || exit %d\nexport TROUPE_CANCEL_ON_BLUR=1\n"
+               "export TROUPE_BLUR_CMD='kill -USR1 %d'\n%s" % (NO_FLOAT, os.getpid(), snippet), *args,
                timeout=600,
                stdin=subprocess.DEVNULL, own_session=True)
 
@@ -1179,6 +1182,7 @@ class Panel:
     # it loses it, unless one of its own dialogs took it (mode "dialog").
     focused = True
     refocus_by = 0.0  # when a dialog went down unfocused: the deadline for focus to return
+    dialog_blurred = False  # its dialog said it lost focus (SIGUSR1, TROUPE_BLUR_CMD)
 
     def __init__(self, start_cwd):
         self.start_cwd = start_cwd
@@ -1458,6 +1462,15 @@ class Panel:
         # mux::confirm's 1 is a "no" (and a float that could not render: it fails closed).
         self.dialog('mux::confirm --danger --title "Stop agent" "$1"', (question,), answered, answers=(0, 1, 130))
 
+    def dialog_left(self):
+        """Whether the panel should close now that its dialog has lost focus:
+        the click landed on another block, not on the panel. Asked once per
+        blur the dialog reports."""
+        if not self.dialog_blurred:
+            return False
+        self.dialog_blurred = False
+        return focus_elsewhere()
+
     def gone_elsewhere(self, now):
         """Whether the panel should close because focus did not come back to it
         after one of its dialogs went down: the click that cancelled the
@@ -1573,11 +1586,22 @@ def main():
     sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?1004h\x1b[2J")
     tty.setraw(fd)
     signal.signal(signal.SIGWINCH, lambda *_: panel.dirty.set())
+    # A dialog that loses focus signals the panel (ask_float's TROUPE_BLUR_CMD);
+    # the wakeup pipe breaks the select at once.
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+    signal.set_wakeup_fd(wake_w)
+    signal.signal(signal.SIGUSR1, lambda *_: setattr(panel, "dialog_blurred", True))
     threading.Thread(target=panel.refresh_loop, daemon=True).start()
     try:
         panel.draw()
         while True:
-            ready, _, _ = select.select([fd], [], [], 0.2)
+            ready, _, _ = select.select([fd, wake_r], [], [], 0.2)
+            if wake_r in ready:
+                os.read(wake_r, 64)
+                ready.remove(wake_r)
+            if panel.dialog_left():
+                break
             if ready:
                 data = os.read(fd, 4096).decode("utf-8", "ignore")
                 done = False
