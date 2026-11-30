@@ -359,10 +359,12 @@ print(panel.new_agent_argv(got["prompt"], got["model"]))'
         panel_py "$PANEL_HARNESS"'answer(130, "")
 p.on_key("n"); settle()
 snippet, args, mode = asked[0]
-print(snippet.startswith("mux::form --json"), mode, p.mode, did, os.path.exists(args[0]))'
+print(snippet.startswith("mux::form --json"), mode, p.mode, did, os.path.exists(args[0]))
+print("--draft" in snippet, args[1] == panel.DRAFT)'
       }
       When call cancelled
-      The output should equal "True dialog list [] False"
+      The output should equal "True dialog list [] False
+True True"
     End
 
     # A new agent opens in a tab of its own, attached, as Enter opens one: the
@@ -437,97 +439,120 @@ p.mode = "dialog"; print(p.on_key("esc"), p.on_key("n"), asked[-1:] == asked[:1]
 False False True"
     End
 
-    It 'closes when focus leaves it, but not when its own dialog takes it'
+    # The panel and its dialogs close only when the focus moved elsewhere in
+    # the same OS window. A focus report cannot say where the focus went, so
+    # the panel asks Rex (focus_left) and, while focus is out, keeps asking.
+    It 'stays open when focus leaves it, and lets the focus check decide'
       leaves() {
         panel_py "$PANEL_HARNESS"'print(panel.split_keys("\x1b[O\x1b[Ix"))
-print(p.on_key("focus-out"))
-p.mode = "dialog"; print(p.on_key("focus-out"), p.on_key("focus-in"))'
+left = []
+panel.focus_left = lambda session, window, data=None: (left.append(1), True)[1]
+print(p.on_key("focus-out"), p.focused)            # never closes by itself
+print(p.poll_focus(100.0), len(left))              # out: asks at once, and goes
+p.focused = True; left.clear()
+print(p.poll_focus(200.0), left)                   # focused: nothing asked
+p.mode = "dialog"; p.focused = False
+print(p.on_key("focus-out"), p.poll_focus(300.0), left)  # its own dialog: nothing asked'
       }
       When call leaves
       The output should equal "['focus-out', 'focus-in', 'x']
-True
-False False"
+False False
+True 1
+False []
+False False []"
     End
 
-    It 'closes after its dialog when focus went elsewhere, and stays when it came back'
+    It 'keeps asking, at most twice a second, while the focus is out of the window'
+      polls() {
+        panel_py "$PANEL_HARNESS"'answers = [False, False, True]
+panel.focus_left = lambda session, window, data=None: answers.pop(0)
+p.on_key("focus-out")
+print(p.poll_focus(100.0), p.poll_focus(100.2), p.poll_focus(100.6), p.poll_focus(101.2), answers)
+p.on_key("focus-in"); answers[:] = [True]
+print(p.poll_focus(105.0), answers)'
+      }
+      When call polls
+      The output should equal "False False False True []
+False [True]"
+    End
+
+    It 'asks at once after its dialog closes, and stays when focus came back'
       after() {
-        panel_py "$PANEL_HARNESS"'import time
-back = []
-def fake(snippet, *args):
+        panel_py "$PANEL_HARNESS"'def fake(snippet, *args):
     p.on_key("focus-out")  # the float takes focus
-    return 130, ""         # ...and is cancelled: Esc, or a click outside
+    return 130, ""         # ...and is cancelled
 panel.ask_float = fake
-panel.focus_elsewhere = lambda: False  # Rex cannot say where the focus went
+answers = [False]
+panel.focus_left = lambda session, window, data=None: answers.pop(0)
 p.on_key("r"); settle()
-print(p.gone_elsewhere(time.time()), p.gone_elsewhere(time.time() + 5))
-p.on_key("focus-in")       # Rex gave the panel its focus back
-print(p.gone_elsewhere(time.time() + 5))'
+print(p.poll_focus(100.0), answers)   # Rex shows the panel focused: stay
+p.on_key("focus-in")
+print(p.poll_focus(200.0))'
       }
       When call after
-      The output should equal "False True
+      The output should equal "False []
 False"
     End
 
-    It 'closes at once after its dialog when Rex shows the focus on another block'
-      clicked() {
-        panel_py "$PANEL_HARNESS"'import time
-def fake(snippet, *args):
-    p.on_key("focus-out")
-    return 130, ""
-panel.ask_float = fake
-panel.focus_elsewhere = lambda: True
-p.on_key("r"); settle()
-print(p.gone_elsewhere(time.time()))'
-      }
-      When call clicked
-      The output should equal "True"
-    End
-
-    It 'finds the focus elsewhere only when its window focuses another block'
+    It 'finds the focus left only for another tab or a tiled pane of its own tab'
       where() {
-        panel_py 'me, win = "block:me", "window:w"
-def answer(focused, mine=win):
-    def fake(argv, timeout=8):
-        if argv[1] == "block":
-            return {"blocks": [{"block_id": me, "window_id": mine}]}
-        return {"windows": [{"window_id": "window:other", "focused_block_id": "block:x"},
-                            {"window_id": win, "focused_block_id": focused}]}
-    panel.run_json = fake
-panel.SELF_BLOCK = me
-answer("block:chat"); print(panel.focus_elsewhere())
-answer(me); print(panel.focus_elsewhere())
-answer(None); print(panel.focus_elsewhere())
-answer("block:chat", mine=None); print(panel.focus_elsewhere())
-panel.SELF_BLOCK = ""; print(panel.focus_elsewhere())'
+        panel_py 'def tabs(active, focused):
+    return {"active_window_id": active, "windows": [
+        {"window_id": "window:other", "focused_block_id": "block:x",
+         "layers": [{"kind": "tiled", "blocks": [{"block_id": "block:x"}]}]},
+        {"window_id": "window:w", "focused_block_id": focused,
+         "layers": [{"kind": "tiled", "blocks": [{"block_id": "block:chat"}]},
+                    {"kind": "floating", "blocks": [{"block_id": "block:me"}]},
+                    {"kind": "floating", "blocks": [{"block_id": "block:dialog"}]}]}]}
+fl = lambda data: panel.focus_left("session:s", "window:w", data)
+print(fl(tabs("window:w", "block:me")), fl(tabs("window:w", "block:dialog")))  # ours
+print(fl(tabs("window:w", "block:chat")), fl(tabs("window:other", "block:me")))  # left
+print(fl({}), fl(tabs("window:w", None)), panel.focus_left("", "window:w", tabs("window:w", "block:chat")))'
       }
       When call where
-      The output should equal "True
-False
-False
-False
-False"
+      The output should equal "False False
+True True
+False False False"
     End
 
-    It 'asks its dialogs to cancel when they lose focus, and to signal it then'
+    It 'answers the focus check from the command line: 0 when the focus left'
+      cli() {
+        stub="$(mktemp -d)"
+        printf '#!/bin/sh\nprintf "%%s" "$STUB_TABS"\n' > "$stub/rex"; chmod +x "$stub/rex"
+        mine='{"active_window_id":"window:w","windows":[{"window_id":"window:w","focused_block_id":"block:me","layers":[{"kind":"floating","blocks":[{"block_id":"block:me"}]}]}]}'
+        other='{"active_window_id":"window:o","windows":[]}'
+        STUB_TABS="$other" PATH="$stub:$PATH" python3 "$PANEL" --focus-left session:s window:w; echo "left=$?"
+        STUB_TABS="$mine" PATH="$stub:$PATH" python3 "$PANEL" --focus-left session:s window:w; echo "left=$?"
+        rm -rf "$stub"
+      }
+      When call cli
+      The output should equal "left=0
+left=1"
+    End
+
+    It 'asks its dialogs to cancel on a blur only when the focus left, and to signal it'
       blur() {
         panel_py 'seen = []
 panel.mux = lambda snippet, *args, **kw: (seen.append(snippet), (0, ""))[1]
+panel.HOME_TAB = ("session:s", "window:w")
 panel.ask_float("mux::line x")
 print("export TROUPE_CANCEL_ON_BLUR=1" in seen[0])
-print(("export TROUPE_BLUR_CMD=%s" % repr("kill -USR1 %d" % os.getpid())) in seen[0])'
+print(("export TROUPE_BLUR_CMD=%s" % repr("kill -USR1 %d" % os.getpid())) in seen[0])
+print("export TROUPE_BLUR_CHECK=" in seen[0] and "--focus-left session:s window:w" in seen[0])'
       }
       When call blur
       The output should equal "True
+True
 True"
     End
 
-    It 'closes with its dialog when the dialog signals it lost focus to another block'
+    It 'closes with its dialog when the dialog signals it and the focus left'
       signalled() {
         panel_py "$PANEL_HARNESS"'where = []
-panel.focus_elsewhere = lambda: where.pop(0)
+panel.focus_left = lambda session, window, data=None: where.pop(0)
 print(p.dialog_left())                       # no signal: nothing asked
 p.dialog_blurred = True; where[:] = [False]
-print(p.dialog_left(), p.dialog_blurred)     # the click landed on the panel
+print(p.dialog_left(), p.dialog_blurred)     # another app, or the panel itself
 p.dialog_blurred = True; where[:] = [True]
 print(p.dialog_left())'
       }

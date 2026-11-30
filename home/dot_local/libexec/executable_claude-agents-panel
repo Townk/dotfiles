@@ -42,6 +42,7 @@ import json
 import os
 import re
 import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -685,8 +686,14 @@ def ask_float(snippet, *args):
     # TROUPE_CANCEL_ON_BLUR: a click outside the float cancels it, as Esc does.
     # TROUPE_BLUR_CMD: and tells the panel the moment it happens (SIGUSR1),
     # so the panel closes with the dialog, not after its teardown.
+    # TROUPE_BLUR_CHECK: and cancels only when the focus moved elsewhere in
+    # the window (focus_left); another app or OS window keeps the dialog.
+    check = ""
+    if HOME_TAB[0] and HOME_TAB[1]:
+        check = "export TROUPE_BLUR_CHECK=%s\n" % shlex.quote(" ".join(shlex.quote(a) for a in (
+            sys.executable, os.path.abspath(__file__), "--focus-left", *HOME_TAB)))
     return mux("_mux::widgets_float || exit %d\nexport TROUPE_CANCEL_ON_BLUR=1\n"
-               "export TROUPE_BLUR_CMD='kill -USR1 %d'\n%s" % (NO_FLOAT, os.getpid(), snippet), *args,
+               "export TROUPE_BLUR_CMD='kill -USR1 %d'\n%s%s" % (NO_FLOAT, os.getpid(), check, snippet), *args,
                timeout=600,
                stdin=subprocess.DEVNULL, own_session=True)
 
@@ -1175,33 +1182,53 @@ def context_bar(tokens, window, room):
 
 
 
-# How long the panel waits, once one of its dialogs is down, for its focus to
-# come back before it takes the click that closed the dialog as leaving. Only
-# for when Rex cannot say where the focus went (see focus_elsewhere).
-REFOCUS_WAIT = 1.0
+# The panel's tab, (session, window): where focus_left looks, and what its
+# dialogs' TROUPE_BLUR_CHECK names. Set when the panel starts.
+HOME_TAB = ("", "")
+
+# How often the panel asks Rex where the focus is while its own pane is out
+# of focus (Rex has no focus events to wait on).
+FOCUS_POLL = 0.5
+
+# Where the N form keeps what was typed until it is submitted (troupe form
+# --draft): Esc, a click away, the app quitting all leave it.
+DRAFT = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local", "state"),
+                     "claude-agents-panel", "new-agent.json")
 
 
-def focus_elsewhere():
-    """Whether Rex has put the focus of the panel's window on another block:
-    where the click that cancelled one of its dialogs landed. By the time the
-    dialog is down Rex has settled it: Esc gives the panel its focus back. A
-    focus Rex cannot place (another window, a failed query) is not elsewhere."""
-    if not SELF_BLOCK:
+def focus_left(session, window, data=None):
+    """Whether the focus moved elsewhere in the panel's OS window: another tab
+    is shown, or the panel's tab focuses one of its tiled panes. The panel and
+    its dialogs are floats, so a float holding the focus is still the panel's.
+    Another app or another OS window changes neither, so it is not leaving
+    (that is what a focus report cannot tell). data is `rex window ls --json`
+    for the session, queried when not given; anything Rex cannot say is not
+    leaving."""
+    if not session or not window:
         return False
-    blocks = (run_json(["rex", "block", "ls", "-s", SELF_BLOCK, "--json"]) or {}).get("blocks") or []
-    window = next((b.get("window_id") for b in blocks if b.get("block_id") == SELF_BLOCK), None)
-    if not window:
+    if data is None:
+        data = run_json(["rex", "window", "ls", "-s", session, "--json"])
+    if not isinstance(data, dict) or not data.get("windows") and not data.get("active_window_id"):
         return False
-    windows = (run_json(["rex", "window", "ls", "-s", SELF_BLOCK, "--json"]) or {}).get("windows") or []
-    focused = next((w.get("focused_block_id") for w in windows if w.get("window_id") == window), None)
-    return bool(focused) and focused != SELF_BLOCK
+    active = data.get("active_window_id")
+    if active and active != window:
+        return True
+    tab = next((w for w in data.get("windows") or [] if w.get("window_id") == window), None)
+    focused = (tab or {}).get("focused_block_id")
+    if not focused:
+        return False
+    for layer in tab.get("layers") or []:
+        if any(b.get("block_id") == focused for b in layer.get("blocks") or []):
+            return layer.get("kind") == "tiled"
+    return False
 
 
 class Panel:
     # Focus, from the terminal's focus reports (?1004): the panel closes when
     # it loses it, unless one of its own dialogs took it (mode "dialog").
     focused = True
-    refocus_by = 0.0  # when a dialog went down unfocused: the deadline for focus to return
+    next_poll = 0.0  # while unfocused: when to ask Rex where the focus is next
+    my_session = my_window = ""
     dialog_blurred = False  # its dialog said it lost focus (SIGUSR1, TROUPE_BLUR_CMD)
     leaving = False  # its work is done elsewhere (a new agent's tab): close
 
@@ -1224,6 +1251,8 @@ class Panel:
         me = run_json(["rex", "whoami", "--json"]) or {}
         self.my_session = me.get("session_id") or ""
         self.my_window = me.get("window_id") or ""
+        global HOME_TAB
+        HOME_TAB = (self.my_session, self.my_window)
 
     # ---- data ----
 
@@ -1433,9 +1462,9 @@ class Panel:
             try:
                 code, out = ask_float(snippet, *args)
             finally:
-                # A click elsewhere closes the panel now; otherwise give the
-                # focus a moment to come back.
-                self.refocus_by = time.time() + (0 if focus_elsewhere() else REFOCUS_WAIT)
+                # Ask Rex at once where the focus went (poll_focus): a click
+                # elsewhere in the window closes the panel now.
+                self.next_poll = 0.0
                 self.mode = "list"
                 self.dirty.set()
                 if closed:
@@ -1460,7 +1489,7 @@ class Panel:
             new_detached(wanted, self.my_session)
             self.leaving = True
             return None
-        self.dialog('mux::form --json --title "New agent" --spec "$1"', (path,), answered,
+        self.dialog('mux::form --json --title "New agent" --draft "$2" --spec "$1"', (path, DRAFT), answered,
                     closed=lambda: os.remove(path))
 
     def ask_rename(self, a):
@@ -1490,28 +1519,34 @@ class Panel:
 
     def dialog_left(self):
         """Whether the panel should close now that its dialog has lost focus:
-        the click landed on another block, not on the panel. Asked once per
-        blur the dialog reports."""
+        the click landed elsewhere in the window, not on the panel, another
+        app or another window. Asked once per blur the dialog reports."""
         if not self.dialog_blurred:
             return False
         self.dialog_blurred = False
-        return focus_elsewhere()
+        return focus_left(self.my_session, self.my_window)
 
-    def gone_elsewhere(self, now):
-        """Whether the panel should close because focus did not come back to it
-        after one of its dialogs went down: the click that cancelled the
-        dialog landed somewhere else."""
-        return (self.mode != "dialog" and not self.focused
-                and bool(self.refocus_by) and now >= self.refocus_by)
+    def poll_focus(self, now):
+        """While the panel's own pane is out of focus (and no dialog of its
+        has it), ask Rex where the focus went, at most every FOCUS_POLL: True
+        when it moved elsewhere in the window and the panel should close.
+        Focus in another app or OS window keeps the panel, and the asking
+        goes on, so a later click inside the window still closes it."""
+        if self.focused or self.mode == "dialog" or now < self.next_poll:
+            return False
+        self.next_poll = now + FOCUS_POLL
+        return focus_left(self.my_session, self.my_window)
 
     def on_key(self, key):
         """Handle one key. Returns True when the panel should close."""
         if key == "focus-in":
-            self.focused, self.refocus_by = True, 0.0
+            self.focused = True
             return False
         if key == "focus-out":
-            self.focused = False
-            return self.mode != "dialog"  # its own dialog took the focus: stay
+            # Not a close by itself: the focus may have gone to another app.
+            # poll_focus asks Rex, at once and then while it stays out.
+            self.focused, self.next_poll = False, 0.0
+            return False
         if self.mode == "dialog":
             return False  # the float has the keys; these reached the panel's pane by mistake
 
@@ -1602,6 +1637,10 @@ def main():
         if error:
             run([os.path.join(HOME, ".local", "bin", "notify"), f"Agents panel: {error}"])
         return
+    if len(sys.argv) == 4 and sys.argv[1] == "--focus-left":
+        # The dialogs' TROUPE_BLUR_CHECK: exit 0 (cancel) when the focus moved
+        # elsewhere in the panel's window, 1 (keep) otherwise.
+        sys.exit(0 if focus_left(sys.argv[2], sys.argv[3]) else 1)
     if len(sys.argv) == 4 and sys.argv[1] == "--new":
         # The worker new_detached starts; the panel is gone.
         error = new_agent(json.loads(sys.argv[2]), sys.argv[3])
@@ -1644,7 +1683,7 @@ def main():
                 if done:
                     break
                 panel.dirty.set()
-            if panel.gone_elsewhere(time.time()):
+            if panel.poll_focus(time.time()):
                 break
             if panel.dirty.is_set() or panel.message:
                 panel.dirty.clear()
