@@ -172,6 +172,8 @@ rexSettings:
   - {action: client.setting.interface.appearance.glass, value: true}
   - {action: client.setting.interface.toolbar.auto_hide_toolbar, value: always_show}
   - {action: client.setting.interface.active_panes.inactive_window, value: true}
+  # Colour only the active tab's icon (Workspace.tabIconColorMode = activeTabs).
+  - {action: client.setting.interface.tabs.color, value: active_tabs}
   # Selecting text copies it, as Ghostty's `copy-on-select = clipboard` did.
   - {action: client.setting.terminal.selection.copy_on_select, value: true}
   # Programs' colours are drawn as sent: "Improve Text Contrast" lightens
