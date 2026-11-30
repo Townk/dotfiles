@@ -383,6 +383,43 @@ local function sole_pane(session, block)
   return false
 end
 
+-- A session whose last tab closes ends, and Rex then shows another session
+-- in that same app window. A window that was showing it next to other
+-- windows (a workspace opened in a new window) should close with it
+-- instead. So when the close would end the session and the app has more
+-- than one window, the WINDOW is closed and the session is ended on the
+-- server a moment later (`rex-window-close --end-session`), rather than
+-- closing the tab and then the window: queued together, the window could
+-- go first and leave the session running with no window (measured). The
+-- window count comes from System Events (Rex exposes no windows); an
+-- answer it cannot give reads as one window, which leaves the app as it
+-- was. The shell's own `exit` is the zsh side's
+-- (functions.d/rex-window-close.sh).
+local function app_window_count()
+  local r = rex.exec({ "/usr/bin/osascript", "-e",
+    'tell application "System Events" to count windows of process "Rex"' }, { timeout = 5 })
+  return (r and r.ok and tonumber((r.stdout or ""):match("%d+"))) or 1
+end
+
+local function queue_close(ctx, action)
+  local session = ctx.session_id
+  if action == "client.tab.close" and session then
+    local view = rex.session.view({ session_id = session })
+    local windows = type(view) == "table" and view.windows or {}
+    if #windows == 1 and app_window_count() > 1 then
+      local h, err = rex.exec.start(
+        { SCRIPTS .. "/rex-window-close", "--end-session", session },
+        { env = pane_env(ctx), detach = true })
+      if h ~= nil then
+        rex.client.queue("client.window.close")
+        return
+      end
+      rex.log("warn", "close_guarded: rex-window-close: " .. tostring(err))
+    end
+  end
+  rex.client.queue(action)
+end
+
 local function jobs_session()
   local f = io.open(JOB_STATE_ROOT .. "/.rex_session", "r")
   if not f then return nil end
@@ -413,7 +450,7 @@ rex.action{
     if args.leave then rex.client.queue("client.mode.exit_all") end
     local jobs = jobs_session()
     if not (jobs and ctx.block_id and ctx.session_id == jobs) then
-      rex.client.queue(close_action())
+      queue_close(ctx, close_action())
       return
     end
     local r, err = rex.exec({ JOB_CLI, "owns-block", ctx.block_id },
@@ -422,7 +459,7 @@ rex.action{
     -- closes without a question. A check that timed out, could not start
     -- or ended any other way has not said the pane is safe to close.
     if r and not r.ok and r.code == 1 then
-      rex.client.queue(close_action())
+      queue_close(ctx, close_action())
       return
     end
     local title, yes
@@ -442,7 +479,7 @@ rex.action{
       },
     }
     if id == "close" then
-      rex.client.queue(close_action())
+      queue_close(ctx, close_action())
     elseif id == nil and why ~= "cancelled" then
       rex.log("warn", "close_guarded: " .. tostring(why))
     end

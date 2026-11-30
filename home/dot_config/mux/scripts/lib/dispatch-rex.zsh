@@ -99,9 +99,18 @@ ql_rx_window_of() {
 # `--interactive` rides in front of the `--`: it is a flag of the rex
 # command the argv is appended to, and it only means something with a
 # command (a bare shell block is interactive already).
+#
+# `--keep-open`: the pane stays when its command exits, so the
+# rex-window-close watcher can decide what goes — the pane alone (what
+# used to happen), or, when it was its session's last and other app
+# windows are open, the window and the session (a Remote workspace's ssh,
+# ended with Ctrl+D). Decided after the fact because Rex runs the command
+# as the block's direct child: nothing of ours is left to run after it,
+# and a wrapper shell around it (tried) would hide it from Rex — the tab's
+# name and the ssh tint follow the foreground program.
 ql_rx_argv() {
   reply=()
-  [[ -n "${1:-}" ]] && reply=(--interactive -- "${SHELL:-/bin/zsh}" -c "$1")
+  [[ -n "${1:-}" ]] && reply=(--keep-open --interactive -- "${SHELL:-/bin/zsh}" -c "$1")
   return 0
 }
 
@@ -170,12 +179,13 @@ ql_rx_open_pane() {
     local w h
     read -r w h < <(ql_rx_float_size "$(jq -r '.size // "80%"' <<<"$pane")")
     # _mux_rx_layer builds the block itself, so the interactive shell is
-    # asked for by variable and the CLI flag is dropped from the argv.
+    # asked for by variable and the CLI flags are dropped from the argv. A
+    # float is not kept open: it closes with its command, as it always did.
     local defer=0
     (( ! building )) && [[ -n "${QL_DEFER_FOCUS:-}" ]] && defer=1
     QL_RX_LAST_BLOCK="$(REX_SESSION="$session" REX_BLOCK="$anchor" _MUX_RX_LAYER_INTERACTIVE=1 \
       _MUX_RX_LAYER_FOCUS=$(( ! defer )) \
-      _mux_rx_layer "$w" "$h" "$name" "$cwd" "$session" "${(@)reply:#--interactive}")"
+      _mux_rx_layer "$w" "$h" "$name" "$cwd" "$session" "${(@)${(@)reply:#--interactive}:#--keep-open}")"
     [[ -n "$QL_RX_LAST_BLOCK" ]] || return 1
     (( defer )) && print -r -- "@focus-block:$QL_RX_LAST_BLOCK"
     return 0

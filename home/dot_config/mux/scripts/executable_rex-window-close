@@ -1,0 +1,151 @@
+#!/usr/bin/env zsh
+# rex-window-close — a Rex app window goes with its session.
+#
+# When a session's last pane goes, Rex ends the session and shows another
+# one in the same window. For a window that sat next to others (a workspace
+# opened in a new window), the window should go with its session instead.
+# The app's only window keeps Rex's behaviour. A session ends three ways,
+# and each has its entry here:
+#
+#   rex-window-close <session> <block>
+#       A shell exiting on its own (`exit`, Ctrl-D): the zsh exit hook
+#       (functions.d/rex-window-close.sh) runs this while the shell is
+#       still alive. Closes the window; the session is killed once the pane
+#       has gone (a background job, since this shell is about to end).
+#   rex-window-close --after-exit <session> <block>
+#       A Quick Launch command ending: those panes are opened with
+#       `--keep-open` (dispatch-rex.zsh, ql_rx_argv), because Rex runs the
+#       command as the pane's direct child and nothing of ours is left to
+#       act before the pane goes. The watcher (--watch) calls this on
+#       terminal.child_exited; a pane that is still there with an exit
+#       status is a kept one. Either the window and the session go, or —
+#       what always happened before — just the pane.
+#   rex-window-close --end-session <session>
+#       The close keys (init.lua, queue_close) close the window themselves
+#       and leave the session to this, a moment later.
+#   rex-window-close --watch
+#       The watcher: `rex do --all rex-window-close.lua`, run by the
+#       rex-window-close launchd service. Waits for a server first.
+#
+# The window is closed only when every check holds: the pane is its
+# session's only one (floating ones included), the app has more than one
+# window, and the app's MAIN window shows the session — that is the window
+# `client.window.close` acts on, read from its title "<tab> - <label>".
+# Not Rex's own `current session`, nor the front window: neither follows
+# the main window while another app is frontmost (measured: the close took
+# a different window than the one in front). It has to happen before the
+# pane goes: by the time any event about the close arrives the app has
+# already moved the window to another session, and focus raises no event.
+emulate -L zsh
+set -u
+
+# The Rex app's server socket is under $XDG_RUNTIME_DIR (as environment.sh
+# sets it); a launchd job may start before launchctl has it.
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+  XDG_RUNTIME_DIR="${TMPDIR:-/tmp}"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR%/}/runtime-$UID"
+fi
+
+source "${MUX_LIB:-$HOME/.local/lib}/mux.zsh"
+_mux_rx_bin >/dev/null 2>&1 || exit 0
+
+# Set by resolve: the session's real id and its label. <session> may be
+# anything that names it to the CLI — inside a pane $REX_SESSION holds the
+# pane's BLOCK id, not the session's (measured).
+sid="" label=""
+resolve() {
+  local info
+  info="$(_mux_rx_run --timeout 2s window ls -s "$1" --json 2>/dev/null)" || return 1
+  sid="$(jq -r '.session_id // empty' <<<"$info" 2>/dev/null)"
+  label="$(jq -r '.label // empty' <<<"$info" 2>/dev/null)"
+  [[ -n "$sid" && -n "$label" ]]
+}
+
+# should_close <block> — the checks above, after resolve.
+should_close() {
+  local blocks windows main
+  blocks="$(_mux_rx_run --timeout 2s block ls -s "$sid" --json 2>/dev/null |
+    jq -r '.blocks[]?.block_id' 2>/dev/null)" || return 1
+  [[ "$blocks" == "$1" ]] || return 1
+  windows="$(osascript -e 'tell application "System Events" to count windows of process "Rex"' 2>/dev/null)"
+  (( ${windows:-0} > 1 )) || return 1
+  main="$(osascript -e 'tell application "System Events" to tell process "Rex" to get name of (first window whose value of attribute "AXMain" is true)' 2>/dev/null)"
+  [[ "$main" == "$label" || "$main" == *" - $label" ]]
+}
+
+# close_window — the app's main window, through the app showing the session.
+close_window() {
+  local target
+  target="$(_mux_rx_app_clients --local --session "$sid" 2>/dev/null)"
+  target="${target%%$'\n'*}"
+  [[ -n "$target" ]] || return 1
+  _mux_rx_run --timeout 3s -C "${target%% *}" do client.window.close >/dev/null 2>&1
+}
+
+case "${1:-}" in
+  --watch)
+    until _mux_rx_run ls >/dev/null 2>&1; do sleep 15; done
+    exec "$(_mux_rx_bin)" --autostart=false do --all "${0:A:h}/rex-window-close.lua"
+    ;;
+
+  --end-session)
+    [[ -n "${2:-}" ]] || exit 2
+    sleep "${REX_WINDOW_CLOSE_DELAY:-0.3}"
+    _mux_rx_run --timeout 3s kill "$2" >/dev/null 2>&1
+    exit 0
+    ;;
+
+  --after-exit)
+    session="${2:?usage: rex-window-close --after-exit <session> <block>}"
+    block="${3:?usage: rex-window-close --after-exit <session> <block>}"
+    # A pane that was not kept open is gone by now, or going: not ours.
+    sleep "${REX_WINDOW_CLOSE_SETTLE:-0.15}"
+    _mux_rx_run --timeout 2s block call -s "$session" -b "$block" process 2>/dev/null |
+      jq -e '.last_exit != null' >/dev/null 2>&1 || exit 0
+    resolve "$session" || exit 0
+    if should_close "$block" && close_window; then
+      _mux_rx_run --timeout 3s kill "$sid" >/dev/null 2>&1
+    elif [[ "$(_mux_rx_run --timeout 2s block ls -s "$sid" --json 2>/dev/null |
+                jq -r '[.blocks[]?.block_id] | join(" ")' 2>/dev/null)" == "$block" ]]; then
+      # The session's only pane: end the session, as Rex does when a
+      # session's last pane closes. Closing the pane from here instead left
+      # the session alive and EMPTY in its window (measured).
+      _mux_rx_run --timeout 3s kill "$sid" >/dev/null 2>&1
+    else
+      _mux_rx_run --timeout 3s block close -s "$sid" "$block" >/dev/null 2>&1
+    fi
+    exit 0
+    ;;
+
+  -*)
+    print -u2 -- "usage: rex-window-close <session> <block> | --after-exit <session> <block> | --end-session <session> | --watch"
+    exit 2
+    ;;
+esac
+
+session="${1:?usage: rex-window-close <session> <block>}"
+block="${2:?usage: rex-window-close <session> <block>}"
+resolve "$session" || exit 0
+should_close "$block" || exit 0
+close_window || exit 0
+
+# With its window gone first, the session is not always ended when the pane
+# then closes: Rex can keep it alive and EMPTY (no tabs, no panes), listed
+# in the sidebar for good. So once its last pane has gone, it is killed —
+# by a job that outlives this shell's exit (and the HUP that comes with
+# it), and gives up after 10 s. A session that ended on its own makes
+# `block ls` fail, which ends the job too.
+(
+  trap '' HUP INT TERM
+  for i in {1..50}; do
+    sleep "${REX_WINDOW_CLOSE_POLL:-0.2}"   # the spec's seam
+    n="$(_mux_rx_run --timeout 2s block ls -s "$sid" --json 2>/dev/null |
+      jq -r '.blocks | length' 2>/dev/null)" || exit 0
+    [[ -n "$n" ]] || exit 0
+    if (( n == 0 )); then
+      _mux_rx_run --timeout 3s kill "$sid" >/dev/null 2>&1
+      exit 0
+    fi
+  done
+) </dev/null >/dev/null 2>&1 &!
+exit 0

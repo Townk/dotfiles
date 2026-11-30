@@ -273,6 +273,19 @@ keep_alive     = true
 run_at_load    = true
 log_path       = "~/.cache/rex-pane-tint/watch.log"
 error_log_path = "~/.cache/rex-pane-tint/watch.log"
+
+# rex-window-close — a Rex window opened next to others goes with its
+# session: a `rex do --all` watcher hears every program exit and hands it
+# to ~/.config/mux/scripts/rex-window-close --after-exit, which acts on
+# Quick Launch panes (opened with --keep-open). Same lifecycle as
+# rex-pane-tint.
+[rex-window-close]
+description    = "Rex: close a window with its session when a Quick Launch command ends"
+cmd            = ["sh", "-c", "exec \"$HOME/.config/mux/scripts/rex-window-close\" --watch"]
+keep_alive     = true
+run_at_load    = true
+log_path       = "~/.cache/rex-window-close/watch.log"
+error_log_path = "~/.cache/rex-window-close/watch.log"
 {{ end }}
 
 {{ if and (eq .chezmoi.os "darwin") (ne .profile "dev-shell") -}}

@@ -298,11 +298,11 @@ cp + 0x1A000 cp + 0xFA000 0x1A000 0xFA000 "
     It 'leaves the mode only when asked to, before the close'
       order() {
         awk '/name  = "close_guarded",/,/^}/' "$RK_LUA" |
-          grep -o -E '(if args\.leave then )?rex\.client\.queue\(("client\.mode\.exit_all"|close_action\(\))\)' |
+          grep -o -E '(if args\.leave then )?(rex\.client\.queue\("client\.mode\.exit_all"\)|queue_close\(ctx, close_action\(\)\))' |
           uniq | tr '\n' '|'
       }
       When call order
-      The output should equal 'if args.leave then rex.client.queue("client.mode.exit_all")|rex.client.queue(close_action())|'
+      The output should equal 'if args.leave then rex.client.queue("client.mode.exit_all")|queue_close(ctx, close_action())|'
     End
 
     It 'binds nothing straight to pane.close or client.tab.close'
@@ -618,7 +618,16 @@ end
 rex = setmetatable({
   action = function(def) actions[def.name] = def end,
   log = function(level, msg) out("log", level, (msg:gsub(":.*", ""))) end,
-  exec = function(argv, o)
+  exec = setmetatable({
+    start = function(argv, o)
+      out("start", (argv[1]:gsub("^.*/", "")), argv[2], argv[3], "detach=" .. tostring(o and o.detach))
+      return {}
+    end,
+  }, { __call = function(_, argv, o)
+    if argv[1]:match("osascript$") then
+      out("osascript", (argv[3]:match("count windows") and "count windows" or argv[3]))
+      return { ok = true, code = 0, stdout = (opt.appwindows or "1") .. "\n", stderr = "" }
+    end
     out("exec", (argv[1]:gsub("^.*/%.local/", "~/.local/")), argv[2], argv[3],
         "timeout=" .. tostring(o and o.timeout))
     if opt.owns == "error" then return nil, "timed out" end
@@ -626,7 +635,7 @@ rex = setmetatable({
     if opt.owns == "odd" then return { ok = false, code = 127, stdout = "", stderr = "no such file" } end
     if opt.owns == "no" then return { ok = false, code = 1, stdout = "", stderr = "" } end
     return { ok = true, code = 0, stdout = "Remux\n", stderr = "" }
-  end,
+  end }),
   ui = {
     pick = function(spec)
       out("pick", spec.title, "[" .. spec.items[1].title .. "]")
@@ -649,10 +658,12 @@ rex = setmetatable({
         local id = (opt.infloat and i == 1) and "block:here" or ("block:f" .. i)
         layers[#layers + 1] = { kind = "floating", layout = leaf(id) }
       end
-      return { windows = {
-        { window_id = "window:other", layers = { { kind = "tiled", layout = leaf("block:elsewhere") } } },
-        { window_id = "window:here", layers = layers },
-      } }
+      local windows = { { window_id = "window:here", layers = layers } }
+      if not opt.onetab then
+        table.insert(windows, 1,
+          { window_id = "window:other", layers = { { kind = "tiled", layout = leaf("block:elsewhere") } } })
+      end
+      return { windows = windows }
     end,
   },
   client = {
@@ -688,7 +699,8 @@ queue session.select session_id=session:jobs'
     Describe 'close_guarded'
       It 'closes at once outside the Jobs session, starting no process'
         When call job_act close_guarded session=session:jobs here=session:main what=tab
-        The output should equal 'queue client.tab.close'
+        The output should equal 'view session:main
+queue client.tab.close'
       End
 
       It 'closes at once when no Jobs session is recorded'
@@ -704,6 +716,7 @@ queue pane.close'
       It 'closes the tab when the pane is the only one in it'
         When call job_act close_guarded here=session:main what=pane panes=1
         The output should equal 'view session:main
+view session:main
 queue client.tab.close'
       End
 
@@ -727,7 +740,26 @@ queue pane.close'
 
       It 'does not look at the tab when asked to close the tab'
         When call job_act close_guarded here=session:main what=tab panes=1
-        The output should equal 'queue client.tab.close'
+        The output should equal 'view session:main
+queue client.tab.close'
+      End
+
+      # A session whose last tab closes ends, and Rex shows another session
+      # in that window; with other windows open, the window goes too.
+      It 'closes the window with the last tab of its session when other windows are open'
+        When call job_act close_guarded here=session:main what=tab panes=1 onetab appwindows=2
+        The output should equal 'view session:main
+osascript count windows
+start rex-window-close --end-session session:main detach=true
+queue client.window.close'
+      End
+
+      It 'keeps the app'\''s only window when the session ends'
+        When call job_act close_guarded here=session:main what=pane panes=1 onetab appwindows=1
+        The output should equal 'view session:main
+view session:main
+osascript count windows
+queue client.tab.close'
       End
 
       It 'closes a Jobs pane that follows no running job without asking'
@@ -741,6 +773,7 @@ queue pane.close'
         When call job_act close_guarded session=session:jobs owns=no what=pane panes=1
         The output should equal 'exec ~/.local/libexec/job owns-block block:here timeout=5
 view session:jobs
+view session:jobs
 queue client.tab.close'
       End
 
@@ -748,6 +781,7 @@ queue client.tab.close'
         When call job_act close_guarded session=session:jobs owns=yes pick=close what=tab
         The output should equal 'exec ~/.local/libexec/job owns-block block:here timeout=5
 pick Close the running job Remux? [Cancel the job and close]
+view session:jobs
 queue client.tab.close'
       End
 
