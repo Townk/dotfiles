@@ -1247,6 +1247,9 @@ keymap:
   # {action, args}, or false with the reason in a comment.
   direct:
   - {key: cmd+shift+s, desc: quick launch session, rex: ql_workspace}
+  # The fzf picker's Alt+Enter (a session in a separate window) as a chord
+  # of its own: Rex's picker takes one accept key.
+  - {key: cmd+shift+alt+s, desc: quick launch session in a new window, rex: ql_workspace_window}
   - {key: cmd+shift+t, desc: quick launch tab, rex: ql_tab}
   - {key: cmd+shift+p, desc: quick launch pane, rex: ql_pane}
   - {key: cmd+t, desc: new tab, rex: client.tab.new}

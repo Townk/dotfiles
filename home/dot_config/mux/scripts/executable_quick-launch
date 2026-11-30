@@ -7,6 +7,7 @@
 #   quick-launch open   pane|tab|workspace ID  # open a target directly
 #   quick-launch rows   pane|tab|workspace     # picker rows as TSV (Rex palette)
 #   quick-launch pick   pane|tab|workspace ID  # open + record recency (Rex palette)
+#   quick-launch open-window ID                # workspace in a separate window
 #   quick-launch list  [pane|tab|workspace]    # list defined targets
 #
 # Targets are read from a directory ($QUICK_LAUNCH_DIR, default
@@ -150,7 +151,7 @@ ql_list() {
 }
 
 usage() {
-  sed -n '2,18p' "$_src" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$_src" | sed 's/^# \{0,1\}//'
 }
 
 main() {
@@ -200,6 +201,15 @@ main() {
       ql_record_usage "$1" "$2"
       ql_dispatch "$1" "$2"
       ;;
+    open-window)
+      # A workspace in a separate window: tmux, or the Rex app named by
+      # $REX_CLIENT (the ql_workspace_window action runs this detached, once
+      # its palette has closed). Records the choice like `pick`.
+      [[ $# -ge 1 ]] || ql_die "usage: quick-launch open-window ID"
+      ql_load
+      ql_record_usage workspace "$1"
+      ql_dispatch_window "$1"
+      ;;
     list)
       ql_load
       ql_list "${1:-}"
@@ -214,7 +224,7 @@ main() {
       usage
       ;;
     *)
-      ql_die "unknown command '$cmd' (want menu|open|rows|pick|list)"
+      ql_die "unknown command '$cmd' (want menu|open|open-window|rows|pick|list)"
       ;;
   esac
 }

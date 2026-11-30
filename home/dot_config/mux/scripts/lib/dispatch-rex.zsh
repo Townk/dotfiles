@@ -48,9 +48,12 @@
 #     otherwise gives a command the login environment only, and a tmux pane
 #     has always had everything ~/.zshrc exports — EDITOR, the fzf and theme
 #     variables, the mise session. Targets were written against that.
-#   * There is no nested_mux, no tint and no separate-window launcher: Rex is
-#     the terminal, so a `Remote` workspace is simply a session whose pane
-#     runs ssh, and its keys are not in competition with ours.
+#   * There is no nested_mux and no tint here: Rex is the terminal, so a
+#     `Remote` workspace is simply a session whose pane runs ssh, and its
+#     keys are not in competition with ours. (The tint is rex-pane-tint's.)
+#   * A workspace in a separate APP window (ql_rx_open_workspace_window) is
+#     the one path that moves the client itself, through `rex -C <client>
+#     do`: it runs detached, after the palette is gone, with $REX_CLIENT.
 #
 # $REX_SESSION / $REX_BLOCK say where "here" is. The Lua action passes the
 # FOCUSED session and block in those two variables — the server's own
@@ -358,11 +361,73 @@ ql_rx_open_workspace() {
   print -r -- "@select:$sid"
 }
 
-# A workspace in its own OS window is a client-side move this script cannot
-# make; refuse rather than open it in place and call that success.
+# ql_rx_session_ids — every session id on the server, one per line.
+ql_rx_session_ids() {
+  _mux_rx_run --timeout 3s ls --json 2>/dev/null | jq -r '.sessions[]?.session_id // empty'
+}
+
+# ql_rx_open_workspace_window <ws-json> — the workspace in a NEW app window
+# of the client $REX_CLIENT (the app the picker ran in). Run detached by the
+# ql_workspace_window action, after its palette has closed.
+#
+# `client.window.new` takes no session: the app makes a fresh session for
+# the new window and shows it there. So a workspace that is not open yet is
+# BUILT INTO that session (renamed after it, its first window the
+# placeholder, as `rex new` would have made it). One that is open is
+# selected in the new window instead, and the fresh session is closed: a
+# window whose session is killed falls back to another, but this one
+# already shows the workspace. Needs Remote Control on in the app, as every
+# `rex -C … do` does.
 ql_rx_open_workspace_window() {
-  echo "quick-launch: opening a workspace in a separate window is not supported on Rex yet" >&2
-  return 1
+  local ws="$1" client="${REX_CLIENT:-}" sname sid fresh placeholder i
+  local -a before now new
+  if [[ -z "$client" ]]; then
+    echo "quick-launch: no Rex app to open a window in (REX_CLIENT is unset)" >&2
+    return 1
+  fi
+  sname="$(jq -r '.name // .id' <<<"$ws")"
+  sid="$(ql_rx_session_id "$sname")"
+
+  before=("${(@f)$(ql_rx_session_ids)}")
+  if ! _mux_rx_run --timeout 5s -C "$client" do client.window.new >/dev/null 2>&1; then
+    echo "quick-launch: the Rex app refused a new window (is Remote Control on?)" >&2
+    return 1
+  fi
+  # The session the new window made: the one id that was not there before.
+  for i in {1..50}; do
+    now=("${(@f)$(ql_rx_session_ids)}")
+    new=("${(@)now:|before}")
+    fresh="${new[1]-}"
+    [[ -n "$fresh" ]] && break
+    sleep 0.1
+  done
+  if [[ -z "$fresh" ]]; then
+    echo "quick-launch: the new Rex window did not report its session" >&2
+    return 1
+  fi
+
+  if [[ -n "$sid" ]]; then
+    _mux_rx_run --timeout 5s -C "$client" do session.select "session_id=$sid" >/dev/null 2>&1 || {
+      echo "quick-launch: could not show '$sname' in the new window" >&2
+      return 1
+    }
+    _mux_rx_run --timeout 5s kill "$fresh" >/dev/null 2>&1
+    return 0
+  fi
+
+  _mux_rx_run --timeout 5s session rename "$fresh" "$sname" >/dev/null 2>&1 || {
+    echo "quick-launch: could not name the new window's session '$sname'" >&2
+    return 1
+  }
+  placeholder="$(_mux_rx_view "$fresh" | jq -r '.windows[0].window_id // empty' 2>/dev/null)"
+  ql_rx_workspace_build "$ws" "$fresh" "$placeholder"
+  # The app does not follow the server's active tab: the window would stay
+  # on the last tab built. Show the first one, as the build intends.
+  local first
+  first="$(_mux_rx_view "$fresh" | jq -r '.windows[0].window_id // empty' 2>/dev/null)"
+  [[ -n "$first" ]] &&
+    _mux_rx_run --timeout 5s -C "$client" do session.select "session_id=$fresh" "window_id=$first" >/dev/null 2>&1
+  return 0
 }
 
 # ql_rx_focus_later <block> [seconds] — focus a block after a short wait.

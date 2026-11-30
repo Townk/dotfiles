@@ -175,11 +175,57 @@ Describe 'quick-launch on Rex'
       When call ql_on_rex
       The status should be failure
     End
-    It 'refuses to open a workspace in a separate window'
+    It 'needs the app to open a separate window in'
       REX_SESSION=session:x
       When call ql_dispatch_window proj
       The status should be failure
-      The stderr should include "not supported on Rex"
+      The stderr should include "REX_CLIENT is unset"
+    End
+  End
+
+  # The separate-window path drives the APP (`rex -C <client> do`), which a
+  # scratch server has none of, so the shim is stubbed: rex calls are logged,
+  # and the session list grows by one once client.window.new has run.
+  Describe 'workspace in a separate window'
+    setup() {
+      load_libs
+      export REX_SESSION=session:here REX_CLIENT=client:app
+      WIN_LOG=$(mktemp)
+      _mux_rx_run() {
+        [[ "$1" == --timeout ]] && shift 2
+        print -r -- "$*" >>"$WIN_LOG"
+        [[ "$*" == *client.window.new* ]] && : >"$WIN_LOG.opened"
+        return 0
+      }
+      ql_rx_session_ids() {
+        print -r -- session:here
+        [[ -e "$WIN_LOG.opened" ]] && print -r -- session:fresh
+        return 0
+      }
+      _mux_rx_view() { print -r -- '{"windows":[{"window_id":"window:first"}]}'; }
+    }
+    cleanup() { rm -f "$WIN_LOG" "$WIN_LOG.opened"; unset REX_SESSION REX_CLIENT; }
+    BeforeEach 'setup'
+    AfterEach 'cleanup'
+    calls() { ql_dispatch_window "$1" && cat "$WIN_LOG"; }
+
+    It 'shows an open workspace in the new window and closes the session it made'
+      ql_rx_session_id() { print -r -- session:proj; }
+      When call calls proj
+      The line 1 should equal "-C client:app do client.window.new"
+      The line 2 should equal "-C client:app do session.select session_id=session:proj"
+      The line 3 should equal "kill session:fresh"
+      The lines of output should equal 3
+    End
+
+    It 'builds a workspace that is not open into the new window'\''s session'
+      ql_rx_session_id() { :; }
+      ql_rx_workspace_build() { print -r -- "build $2 $3" >>"$WIN_LOG"; }
+      When call calls proj
+      The line 1 should equal "-C client:app do client.window.new"
+      The line 2 should equal "session rename session:fresh proj"
+      The line 3 should equal "build session:fresh window:first"
+      The line 4 should equal "-C client:app do session.select session_id=session:fresh window_id=window:first"
     End
   End
 

@@ -106,6 +106,9 @@ local function pane_env(ctx)
     PATH = HOME .. "/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
     REX_SESSION = ctx.session_id or "",
     REX_BLOCK = ctx.block_id or "",
+    -- The app the action ran in: the one path that moves it from a script
+    -- (quick-launch open-window, via `rex -C`) needs to name it.
+    REX_CLIENT = ctx.client_id or "",
     -- These scripts are run from the picker: a focus change they make now
     -- loses to the palette closing, so they hand it back instead.
     QL_DEFER_FOCUS = "1",
@@ -229,7 +232,12 @@ local function split_tabs(line)
   return fields
 end
 
-local function quick_launch(kind, title)
+-- `in_window` (workspaces only): open the pick in a NEW app window. The
+-- picker cannot carry a second accept key (fzf's Alt+Enter), so it is a
+-- picker of its own on its own chord. The window is the client's to make,
+-- and its palette is still closing while this runs, so the work goes to a
+-- detached `quick-launch open-window`, which drives the app with `rex -C`.
+local function quick_launch(kind, title, in_window)
   return function(ctx, args)
     -- Leave the leader mode whichever way this ends (queued actions run
     -- after `run` returns).
@@ -259,6 +267,14 @@ local function quick_launch(kind, title)
     }
     if id == nil then
       if why ~= "cancelled" then rex.log("warn", "quick launch " .. kind .. ": " .. tostring(why)) end
+      return
+    end
+
+    if in_window then
+      local h, err = rex.exec.start(
+        { SCRIPTS .. "/quick-launch", "open-window", id },
+        { env = pane_env(ctx), detach = true })
+      if h == nil then rex.log("warn", "quick launch open-window: " .. tostring(err)) end
       return
     end
 
@@ -293,6 +309,9 @@ end
 
 rex.action{ name = "ql_workspace", title = "Quick Launch: Session…", category = "Quick Launch",
             run = quick_launch("workspace", "Quick Launch — Session") }
+rex.action{ name = "ql_workspace_window", title = "Quick Launch: Session in a New Window…",
+            category = "Quick Launch",
+            run = quick_launch("workspace", "Quick Launch — Session in a New Window", true) }
 rex.action{ name = "ql_tab", title = "Quick Launch: Tab…", category = "Quick Launch",
             run = quick_launch("tab", "Quick Launch — Tab") }
 rex.action{ name = "ql_pane", title = "Quick Launch: Pane…", category = "Quick Launch",
