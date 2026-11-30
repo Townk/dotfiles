@@ -14,7 +14,10 @@
 ---     only its plain-text representation — a file clip (pbcopy <path>,
 ---     Finder copies) or an image clip is a silent no-op.
 ---
---- Handling it at the OS level fixes both terminals identically.
+--- Handling it at the OS level fixes both terminals identically. Rex (a
+--- libghostty terminal and multiplexer) is in the list for the same reason:
+--- one middle-click behaviour, the clipboard history's newest clip, in every
+--- terminal we use.
 ---
 --- The paste source is the recob HISTORY STORE, not the live pasteboard — the
 --- same source Cmd+Shift+V (the clipboard picker) reads. That keeps the two
@@ -26,7 +29,7 @@
 --- back to the live pasteboard so middle-click never goes dead when the
 --- daemon is down.
 ---
---- What a middle-click does inside a frontmost Ghostty/WezTerm window:
+--- What a middle-click does inside a frontmost Ghostty/WezTerm/Rex window:
 ---
 ---   * newest text/url/html/rtf clip  → synthetic Cmd+V. Both terminals paste
 ---     through their normal path, so bracketed-paste mode and multi-line
@@ -62,13 +65,15 @@ local M = {}
 local eventTypes = hs.eventtap.event.types
 local eventProperties = hs.eventtap.event.properties
 
---- Bundle IDs of the terminals this module pastes into. Both are terminals
---- whose own middle-click handling is either unreachable (Ghostty under a
---- mux) or text-only (WezTerm), and both paste the system clipboard on Cmd+V.
+--- Bundle IDs of the terminals this module pastes into: terminals whose own
+--- middle-click handling is either unreachable (Ghostty under a mux) or
+--- text-only (WezTerm), or that should behave like them (Rex). All three
+--- paste the system clipboard on Cmd+V.
 --- @type table<string, boolean>
 local TERMINAL_BUNDLES = {
 	["com.mitchellh.ghostty"] = true,
 	["com.github.wez.wezterm"] = true,
+	["com.superlogical.rex"] = true,
 }
 
 --- Clip kinds whose text_plain is directly pasteable, in one IN() clause.

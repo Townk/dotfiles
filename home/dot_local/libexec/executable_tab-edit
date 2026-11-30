@@ -1,16 +1,21 @@
 #!/usr/bin/env zsh
 #
-# tab-edit — Open file(s) in Neovim inside WezTerm/tmux
+# tab-edit — Open file(s) in Neovim inside Rex (or WezTerm/tmux)
 #
 # WHAT
-#   Smart launcher that opens its file arguments in nvim inside the focused
-#   mux session when WezTerm is currently hosting one, falling back to the
-#   existing bare-WezTerm nvim tab when no mux client can be resolved. Tab
-#   title is derived from the arguments: bare → "NeoVim", one file → its
-#   basename, many → "<first> +N".
+#   Smart launcher that opens its file arguments in nvim in a new tab of the
+#   session the Rex app shows, starting Rex when it is not running. Without
+#   Rex it falls back to the focused tmux session under WezTerm, then to a
+#   bare WezTerm nvim tab. Tab title is derived from the arguments: bare →
+#   "NeoVim", one file → its basename, many → "<first> +N".
 #
 # HOW
-#   Mux path: ask WezTerm for the active pane TTY, find the tmux client
+#   Rex path: find the Rex app connected on this machine's socket and the
+#   session it shows (the mux shim's Rex backend), open a tab there with
+#   `mux::new_tab --session <id> -- nvim "$@"` (which also moves the app to
+#   it), and bring the app to the front. A Rex that is not running is
+#   launched first and waited for.
+#   tmux path: ask WezTerm for the active pane TTY, find the tmux client
 #   running there, resolve its session through the mux shim, and
 #   open a tab there with `mux::new_tab --session <name> -- nvim "$@"`.
 #   Fallback path: raise the app (platform::raise_app), `wezterm cli spawn --
@@ -118,6 +123,47 @@ EOF
   [ -n "$MUX_SESSION" ] || return 1
 }
 
+# The Rex app's server socket lives under $XDG_RUNTIME_DIR, which launchd
+# hands GUI processes; seed it as environment.sh does in case it did not.
+if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
+  XDG_RUNTIME_DIR="${TMPDIR:-/tmp}"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR%/}/runtime-${UID:-$(id -u)}"
+fi
+
+# "<client id> <session id>" of the Rex app on this machine, or non-zero.
+rex_app_target() {
+  local t
+  t=$(_mux_rx_app_clients --local 2>/dev/null) || return 1
+  t="${t%%$'\n'*}"
+  [ -n "$t" ] || return 1
+  print -r -- "$t"
+}
+
+open_in_rex() {
+  [ -r "$MUX_SHIM" ] || return 1
+  # shellcheck source=/dev/null
+  . "$MUX_SHIM"
+  MUX_BACKEND=rex
+  export MUX_BACKEND
+  _mux_rx_bin >/dev/null 2>&1 || return 1
+
+  local target i
+  if ! target=$(rex_app_target); then
+    # Not running (or not connected yet): start it and wait for the app to
+    # attach to a session. Rex restores its own sessions on launch.
+    open -b com.superlogical.rex 2>/dev/null || return 1
+    for i in {1..50}; do
+      target=$(rex_app_target) && break
+      common::sleep 0.2
+    done
+    [ -n "$target" ] || return 1
+  fi
+
+  mux::new_tab --session "${target##* }" "${MUX_CWD_ARGS[@]}" \
+    --name "$TAB_TITLE" -- "$NVIM_BIN" "$@" || return 1
+  platform::raise_app Rex
+}
+
 open_in_active_mux() {
   active_mux_session || return 1
 
@@ -163,4 +209,4 @@ open_in_wezterm() {
   fi
 }
 
-open_in_active_mux "$@" || open_in_wezterm "$@"
+open_in_rex "$@" || open_in_active_mux "$@" || open_in_wezterm "$@"

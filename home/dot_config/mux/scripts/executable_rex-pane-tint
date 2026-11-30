@@ -1,0 +1,76 @@
+#!/usr/bin/env zsh
+# rex-pane-tint — the per-host background tint for Rex panes.
+#
+# WezTerm tints a WINDOW when its focused pane runs ssh to another machine
+# (wezterm.lua, apply_terminal_location_tint). Rex has no window colour API and
+# no polling hook in init.lua, so the same idea is done per PANE: a watcher
+# (rex-pane-tint.lua, run by `rex do --all`) hears every pane's
+# terminal.process_changed event and calls this script, which writes the
+# pane's default background (OSC 11) to the pane's tty. OSC 111 puts the
+# theme's background back. The colour is the one WezTerm would pick
+# (lib/terminal-location.zsh: the onboard map's colour, else the profile
+# default, else grey) from tint-palette.toml.
+#
+# Usage:
+#   rex-pane-tint watch         run the watcher (the rex-pane-tint launchd
+#                               service); waits for a Rex server first
+#   rex-pane-tint set <pid>     tint the tty of <pid> when it is an ssh to a
+#                               remote; prints "tinted" when it did
+#   rex-pane-tint reset <pid>   back to the theme background on <pid>'s tty
+#
+# A write from outside the pane shares the tty with the program's own output.
+# One OSC sequence is a single small write, so it lands whole; it is only
+# written when ssh starts or when the pane's shell is back in front.
+emulate -L zsh
+set -u
+
+export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+# The Rex app's server socket is under $XDG_RUNTIME_DIR (as environment.sh
+# sets it); a launchd job may start before launchctl has it.
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+  XDG_RUNTIME_DIR="${TMPDIR:-/tmp}"
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR%/}/runtime-$UID"
+fi
+
+here="${0:A:h}"
+
+# The pane's tty device for a pid, or non-zero.
+tty_of() {
+  local t
+  t="$(ps -o tty= -p "$1" 2>/dev/null)" || return 1
+  t="${t//[[:space:]]/}"
+  [[ -n "$t" && "$t" != "??" ]] || return 1
+  [[ "$t" == /dev/* ]] || t="/dev/$t"
+  [[ -w "$t" ]] || return 1
+  print -r -- "$t"
+}
+
+case "${1:-}" in
+  set)
+    pid="${2:?usage: rex-pane-tint set <pid>}"
+    source "$here/lib/terminal-location.zsh"
+    name="$(resolve_terminal_location "$pid" 2>/dev/null)" || exit 1
+    [[ -n "$name" && "$name" != local ]] || exit 1
+    hex="$(tl_hex_for_colorname "$name")" ||
+      hex="$(tl_hex_for_colorname "$TL_REMOTE_DEFAULT_COLOR")" || exit 1
+    tty="$(tty_of "$pid")" || exit 1
+    printf '\e]11;%s\a' "$hex" >"$tty" || exit 1
+    print -r -- tinted
+    ;;
+  reset)
+    tty="$(tty_of "${2:?usage: rex-pane-tint reset <pid>}")" || exit 1
+    printf '\e]111\a' >"$tty"
+    ;;
+  watch)
+    source "${MUX_LIB:-$HOME/.local/lib}/mux.zsh"
+    rex="$(_mux_rx_bin)" || { print -u2 -- "rex-pane-tint: no rex binary"; exit 1; }
+    # No server yet (the app is not open): wait here rather than exit and be
+    # restarted by launchd every 10 seconds.
+    until "$rex" --autostart=false ls >/dev/null 2>&1; do sleep 15; done
+    exec "$rex" --autostart=false do --all "$here/rex-pane-tint.lua"
+    ;;
+  *)
+    print -u2 -- "usage: rex-pane-tint watch | set <pid> | reset <pid>"
+    exit 2
+    ;;
+esac

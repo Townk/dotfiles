@@ -258,6 +258,21 @@ error_log_path  = "~/.local/state/terminal-backup/prune.log"
 
 [backup-prune.env]
 PATH = "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/sbin:/usr/sbin"
+
+# rex-pane-tint — the per-host background tint WezTerm gives a window, given
+# to each Rex pane instead: a `rex do --all` watcher hears every pane's
+# foreground process change and tints a pane while ssh to a remote is in
+# front (~/.config/mux/scripts/rex-pane-tint). It waits for the Rex server
+# itself and exits when the server does (an app update), so launchd's
+# KeepAlive brings it back.
+[rex-pane-tint]
+description    = "Rex: tint a pane's background while it runs ssh to a remote"
+# cmd[0] is not detilded and the script is not on PATH: through sh.
+cmd            = ["sh", "-c", "exec \"$HOME/.config/mux/scripts/rex-pane-tint\" watch"]
+keep_alive     = true
+run_at_load    = true
+log_path       = "~/.cache/rex-pane-tint/watch.log"
+error_log_path = "~/.cache/rex-pane-tint/watch.log"
 {{ end }}
 
 {{ if and (eq .chezmoi.os "darwin") (ne .profile "dev-shell") -}}

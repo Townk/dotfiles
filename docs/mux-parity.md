@@ -599,6 +599,10 @@ which Rex binds itself (no MEH/CSI-u synthesis — Rex is the terminal).
 | Workspace in a separate window | `quick-launch-window` | refused with a message | ⏳ | needs a client-side window + session select, unverified |
 | `nested_mux`, `color` | key-table `nested`, tint | ignored | ❌ | no nested key problem when the outer layer binds Cmd |
 | Config reload on apply | `58-reload-tmux` (`source-file` per server) | `59-reload-rex` (`config check`, then `config reload`) | ✅ | never autostarts a server; a failing check leaves the running config alone |
+| Copy on select, Option as Alt | Ghostty `copy-on-select = clipboard`, `macos-option-as-alt = true` | `rexSettings`: `terminal.selection.copy_on_select`, `terminal.keyboard.option = sends_alt` | ✅ | the other Ghostty options were left at Rex's defaults on purpose |
+| Finder "Open in NeoVim" droplet | `tab-edit`: the tmux session under WezTerm's active pane, else a bare WezTerm tab | `tab-edit` tries Rex first: a tab in the session the local Rex app shows (`_mux_rx_app_clients --local`), Rex launched and waited for when it is not running; then the old two paths | ✅ | `XDG_RUNTIME_DIR` (launchd's) is what lets a GUI-launched CLI find the app's server; the cold-start path is untested |
+| Middle-click paste | Hammerspoon `middle-click-paste.lua` for Ghostty/WezTerm | the same module, `com.superlogical.rex` added | ✅ | Rex's own middle click never sees the event |
+| Per-host background tint | WezTerm tints the WINDOW from its focused pane's ssh target (update-status poll) | `rex-pane-tint` launchd service: a `rex do --all` watcher on `terminal.process_changed`; ssh in front → OSC 11 (same colour resolution, `terminal-location.zsh`) written to the pane's tty, back to the shell → OSC 111 | ✅ | per PANE, not per window. A watcher restarted while a pane is tinted forgets it; that pane keeps the tint until its next ssh ends |
 
 ### Platform gotchas — generating for Rex
 
@@ -635,4 +639,8 @@ which Rex binds itself (no MEH/CSI-u synthesis — Rex is the terminal).
 | Rex's Lua has no `table.unpack` | copy arrays with a loop |
 | what an action queues with `rex.client.queue` runs only after the action returns | an action that waits on the user (a picker) cannot leave its mode first; the mode's key-hint overlay stays up over the picker. the `km_leave` actions leave the mode, THEN queue the picker action |
 | the `quick-launch` script runs under `set -e`; specs that source its libraries do not | `cond && ((n++))` from zero is fatal only in the real script — it ended a workspace build before `@select:` was printed. The spec for it runs the script itself |
+| `rex.on` works only in a script run by `rex do`; init.lua is never sent events | anything that must react to panes (the tint) is a `rex do --all` script kept alive by launchd |
+| `terminal.process_changed` names the REAL executable (`foreground.name`), not argv0 or a symlink's name | a stand-in `ssh` symlink to `sleep` reads as `sleep`; testing the tint needs the real ssh (an unroutable address with a short ConnectTimeout) |
+| OSC 11 written to a pane's tty from outside is honoured, and OSC 111 restores the theme background | the tint needs no pane cooperation; a block has no tty field, so the helper finds it with `ps -o tty=` |
+| the CLI outside a pane looks for the server at `~/Library/Application Support/rex/server.sock` unless `$XDG_RUNTIME_DIR` is set | GUI launchers and launchd jobs reach the app's server only through `XDG_RUNTIME_DIR` (launchd has it from `my.environment.variables`); scripts seed it as environment.sh does |
 | `⌘,` opens Rex's own Settings (`client.settings`) | editing the config file was a WezTerm habit (no settings UI there); on Rex the file is a Quick Launch tab, `rex-config` |
