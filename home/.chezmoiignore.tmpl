@@ -312,12 +312,16 @@ AGENTS.md
 {{- end }}
 
 {{/* Rex config (~/.config/rex/init.lua, generated from keymap.yaml) only
-     where Rex is in use: its CLI on PATH, or the config dir Rex's own
-     onboarding creates. The Mac app keeps the CLI inside its bundle and off
-     the login PATH, which is why the directory is the second witness. A box
-     without Rex gets no stray ~/.config/rex, and the reload hook has nothing
-     to do there. */}}
-{{- if not (or (lookPath "rex") (stat (joinPath .chezmoi.homeDir ".config/rex"))) }}
+     where Rex is in use: its CLI on PATH, the CLI inside the Mac app's server
+     bundle (.rexAppCli — the app keeps it there, off the login PATH, the same
+     fallback rex-bin.sh.tmpl uses), or an existing config dir. A fresh Mac
+     install has the bundle but no ~/.config/rex yet, so without the bundle
+     witness the dir would never be created and the gate would never open.
+     A box without Rex gets no stray ~/.config/rex, and the reload hook has
+     nothing to do there. */}}
+{{- if not (or (lookPath "rex")
+               (stat (joinPath .chezmoi.homeDir .rexAppCli))
+               (stat (joinPath .chezmoi.homeDir ".config/rex"))) }}
 .config/rex
 {{- end }}
 
