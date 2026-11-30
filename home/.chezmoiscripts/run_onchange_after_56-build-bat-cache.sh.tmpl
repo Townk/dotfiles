@@ -12,10 +12,18 @@
   (including switching theme.active) re-fires the cache build. They must
   live OUTSIDE this template comment: actions nested in a comment are raw
   text — never evaluated, never rendered, never re-fired.
+
+  The bat version is the third input. bat refuses a cache built by another
+  version ("binary caches ... are not compatible with this version of bat")
+  and errors on EVERY invocation until it is rebuilt — so a `brew upgrade bat`
+  with an unchanged theme broke every previewer that shells out to bat (it
+  did: 0.26.1 → 0.27.0, 2026-11). system-update's final convergence apply
+  runs after the package upgrades, so the rebuild lands in the same run.
 */ -}}
 #!/bin/bash
 # bat fragment hash: {{ output "sh" "-c" (printf "shasum -a 256 %q | cut -d' ' -f1" (joinPath .chezmoi.workingTree "custom-builds/theme/templates/bat.tmTheme.tmpl")) | trim }}
 # theme.yaml hash: {{ include ".chezmoidata/theme.yaml" | sha256sum }}
+# bat version: {{ output "sh" "-c" "command -v bat >/dev/null 2>&1 && bat --version || true" | trim }}
 set -uo pipefail
 
 command -v bat >/dev/null 2>&1 || { echo "bat not found; skipping cache build" >&2; exit 0; }
