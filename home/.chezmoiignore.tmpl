@@ -311,18 +311,21 @@ AGENTS.md
 {{-   end -}}
 {{- end }}
 
-{{/* Rex config (~/.config/rex/init.lua, generated from keymap.yaml) only
-     where Rex is in use: its CLI on PATH, the CLI inside the Mac app's server
-     bundle (.rexAppCli — the app keeps it there, off the login PATH, the same
-     fallback rex-bin.sh.tmpl uses), or an existing config dir. A fresh Mac
-     install has the bundle but no ~/.config/rex yet, so without the bundle
-     witness the dir would never be created and the gate would never open.
-     A box without Rex gets no stray ~/.config/rex, and the reload hook has
-     nothing to do there. */}}
-{{- if not (or (lookPath "rex")
-               (stat (joinPath .chezmoi.homeDir .rexAppCli))
-               (stat (joinPath .chezmoi.homeDir ".config/rex"))) }}
+{{/* Rex config (~/.config/rex/init.lua, generated from keymap.yaml) ships
+     like every other GUI terminal config (ghostty, wezterm): on every
+     non-headless profile, UNCONDITIONALLY — never gated on sensing the app.
+     It used to be gated on "rex on PATH or ~/.config/rex exists"; the Mac app
+     keeps its CLI inside its bundle, off the login PATH, so a fresh install
+     never matched, the dir was never created, and so it never became its own
+     witness: the work laptop simply never got its config. Rex is installed by
+     hand (not a declared package), so presence at apply time is no signal.
+     The Rex apply hooks find the CLI themselves (rex-bin.sh.tmpl) and exit 0
+     where there is none, so shipping the config to a box without Rex is
+     harmless. Headless boxes get it only where a Rex server CLI is on PATH
+     (a remote `rex -S` host), as before. */}}
+{{- if and $traits.headless (not (lookPath "rex")) }}
 .config/rex
+.config/rex/**
 {{- end }}
 
 # vim:ft=gitignore
