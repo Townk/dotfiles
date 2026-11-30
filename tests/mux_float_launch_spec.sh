@@ -568,6 +568,21 @@ measure:1"
 TROUPE_BLUR_CMD=kill -USR1 42"
   End
 
+  # TROUPE_BLUR_CHECK: the command that decides whether a blur cancels (the
+  # panel's "did the focus leave the window?"). Handed on like the others.
+  It '_mux_rx_float hands TROUPE_BLUR_CHECK to the layer only when the caller sets it'
+    input::confirm() { print 9; }
+    check() {
+      _mux_rx_float --type confirm --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(startswith("TROUPE_BLUR_CHECK="))) | length' "$STUB_REQ"
+      TROUPE_BLUR_CHECK='panel --focus-left s w' _mux_rx_float --type confirm --pane-width 54 -- "Really?" >/dev/null
+      jq -r '.layout.block.options.command | map(select(startswith("TROUPE_BLUR_CHECK="))) | .[]' "$STUB_REQ"
+    }
+    When call check
+    The output should equal "0
+TROUPE_BLUR_CHECK=panel --focus-left s w"
+  End
+
   # A picker is fzf, sized to the pane: it never asks to be re-fitted.
   It '_mux_rx_pick_float hands its picker no resize hook'
     hook() {

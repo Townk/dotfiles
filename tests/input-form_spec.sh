@@ -102,6 +102,21 @@ Describe 'input::form --json'
     The status should be success
   End
 
+  # A draft file keeps the values as they are typed until a submit (troupe
+  # form --draft): the answer path passes it on; the measure has no use for it.
+  It 'passes --draft to troupe form, but not to the measure'
+    export BIN_OUT=11
+    draft() {
+      input::form --json --draft "$TEST_TMP/d.json" --spec "$TEST_TMP/spec.json" >/dev/null
+      input::form --measure --width 64 --json --draft "$TEST_TMP/d.json" --spec "$TEST_TMP/spec.json" >/dev/null
+      grep -c -- "--draft $TEST_TMP/d.json" "$TEST_TMP/bin.args"
+      grep -c -- "--spec $TEST_TMP/spec.json" "$TEST_TMP/bin.args"
+    }
+    When call draft
+    The output should equal "1
+2"
+  End
+
   It 'passes a cancel (130) back'
     export BIN_RC=130
     When call input::form --json --spec "$TEST_TMP/spec.json"

@@ -284,11 +284,12 @@ input::choose() {
 # branch on --measure before touching stdin. This prevents _zj::float's sizing
 # probe from hanging when wargs has no --spec (cat on a live TTY blocks forever).
 input::form() {
-  local title="" spec_file="" _tmp_spec="" measure=0 width="" json=0
+  local title="" spec_file="" _tmp_spec="" measure=0 width="" json=0 draft=""
   while (($#)); do
     case "$1" in
       --title)   title="${2-}"; shift; (($#)) && shift ;;
       --json)    json=1; shift ;;
+      --draft)   draft="${2-}"; shift; (($#)) && shift ;;
       --spec)    spec_file="${2-}"; shift; (($#)) && shift ;;
       --measure) measure=1; shift ;;
       --width)   width="${2-}"; shift; (($#)) && shift ;;
@@ -305,7 +306,7 @@ input::form() {
       print -ru2 -- "input::form: --json needs troupe, not ${bin:t}"
       return 2
     }
-    _input::form_json "$bin" "$title" "$spec_file" "$measure" "$width"
+    _input::form_json "$bin" "$title" "$spec_file" "$measure" "$width" "$draft"
     return
   fi
 
@@ -346,12 +347,13 @@ input::form() {
   print -rn -- "$answer"
 }
 
-# _input::form_json BIN TITLE SPEC MEASURE WIDTH — input::form --json's body:
-# `troupe form`, which takes the common flags and the theme, and --json for
-# a JSON answer. The measure path, like input::form's, never reads stdin: no
+# _input::form_json BIN TITLE SPEC MEASURE WIDTH [DRAFT] — input::form --json's
+# body: `troupe form`, which takes the common flags and the theme, and --json
+# for a JSON answer. DRAFT (input::form --draft FILE) keeps the values in FILE
+# as they are typed, until a submit removes it (troupe form --draft). The measure path, like input::form's, never reads stdin: no
 # spec there means no height (the float falls back to its constant).
 _input::form_json() {
-  local bin="$1" title="$2" spec_file="$3" measure="$4" width="$5" _tmp_spec=""
+  local bin="$1" title="$2" spec_file="$3" measure="$4" width="$5" draft="${6-}" _tmp_spec=""
   local -a flags
   if ((measure)); then
     [[ -n "$spec_file" ]] || return 1
@@ -369,6 +371,7 @@ _input::form_json() {
     spec_file="$_tmp_spec"
   fi
   flags=(form --spec "$spec_file" --json)
+  [[ -n "$draft" ]] && flags+=(--draft "$draft")
   [[ -n "$title" ]] && flags+=(--title "$title")
   [[ -n "${INPUT_NO_FRAME:-}" ]] && flags+=("${_INPUT_NO_FRAME_ARGS[@]}")
   theme::args; flags+=("${AI_THEME_ARGS[@]}")
