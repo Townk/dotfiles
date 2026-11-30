@@ -1,6 +1,6 @@
 {{- /* rex-bin.sh.tmpl — "find rex, or leave quietly", for the POSIX-sh apply
        hooks that talk to a Rex server (59-reload-rex, 60-rex-main-session,
-       61-rex-settings). They run before, or without, the zsh libs, so this is
+       61-rex-settings, 62-rex-jobs-session). They run before, or without, the zsh libs, so this is
        shared by inclusion rather than by sourcing; the zsh side's lookup is
        _mux_rx_bin (dot_local/lib/mux/rex.zsh).
        Usage: {{ includeTemplate "rex-bin.sh.tmpl" . }}

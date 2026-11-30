@@ -260,11 +260,24 @@ job::_rex_reconcile_unlocked() {
     return 1
   fi
   job::_rex_write_session "$sid" 2>/dev/null || :
+  # The tab labelled exactly Jobs is the session's own, kept open by
+  # run_after_62-rex-jobs-session so the session (and its name in the tab
+  # bar) never goes away: no job's, never closed here. Found by its LABEL,
+  # which a server restart keeps (block ids it does not). A listing that
+  # cannot be had keeps nothing back — as before this tab existed.
+  local homes
+  homes=$("$rex" --autostart=false --timeout 2s window ls -s Jobs --json \
+    2>/dev/null | jq -c '[(.windows // .)[]? | select(((.label? // "") | sub("^[0-9]+\u2060 +"; "")) == "Jobs")
+    | .window_id]' 2>/dev/null) || homes='[]'
+  [ -n "$homes" ] || homes='[]'
   out=$("$rex" --autostart=false --timeout 2s block ls -s Jobs --json \
     2>/dev/null) || return 1
   [ -n "$out" ] || return 1
-  out=$(print -r -- "$out" | jq -r 'if (.blocks | type) == "array"
-    then .blocks[].block_id // empty else error("no blocks") end' 2>/dev/null) \
+  out=$(print -r -- "$out" | jq -r --argjson homes "$homes" '
+    if (.blocks | type) == "array"
+    then .blocks[] | select((.window_id // "") as $w | $homes | index($w) | not)
+      | .block_id // empty
+    else error("no blocks") end' 2>/dev/null) \
     || return 1
   listed=(${(f)out})
   local -i now

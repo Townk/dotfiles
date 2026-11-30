@@ -1,0 +1,58 @@
+#!/bin/zsh
+# Keep Rex's Jobs session open, with a tab of its own labelled Jobs.
+#
+# Rex shows the current session's name in the tab bar only once there is a
+# second session, and has no setting to always show it. The owner wants the
+# name always visible, so a second session always exists: Jobs, where
+# background jobs open their tabs (~/.local/lib/job/rex.zsh). Before this,
+# Jobs came and went with the jobs — the first job made it, closing the last
+# job tab ended it. Now it keeps one tab that is no job's: a shell labelled
+# exactly Jobs (a place to run `job watch` / `job list`). The job reconcile
+# never closes that tab — it is found by its label, which a server restart
+# keeps — and closing the tab by hand is undone by the next apply.
+#
+# On every apply, after 61-rex-settings (which may have just launched Rex on
+# a fresh Mac):
+#   * no session labelled Jobs: make it, with the Jobs tab;
+#   * Jobs without its Jobs tab: add the tab, without switching to it.
+# Under the Jobs lock ($JOB_STATE_ROOT/.rex.lock, zsystem flock, as the job
+# openers take it), so an apply and a job starting together never make two
+# Jobs sessions. Rules as the other Rex hooks: never start a server, never
+# fail the apply.
+
+{{ includeTemplate "rex-bin.sh.tmpl" . }}
+command -v jq >/dev/null 2>&1 || exit 0
+"$rex" --autostart=false whoami >/dev/null 2>&1 || exit 0
+
+root="${JOB_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/jobs}"
+mkdir -p -- "$root" 2>/dev/null || exit 0
+zmodload zsh/system 2>/dev/null || exit 0
+: >> "$root/.rex.lock" 2>/dev/null
+zsystem flock -t 15 -i 0.05 "$root/.rex.lock" 2>/dev/null \
+  || { echo "⚠️  Could not keep the Rex Jobs session open: the Jobs lock is busy; the next 'chezmoi apply' tries again." >&2; exit 0; }
+
+listing="$("$rex" --autostart=false --timeout 5s ls --json 2>/dev/null)" || exit 0
+has_jobs="$(printf '%s' "$listing" | jq -r 'any(.sessions[]?; .label == "Jobs")' 2>/dev/null)" || exit 0
+
+if [ "$has_jobs" != true ]; then
+  if "$rex" --autostart=false --timeout 5s new Jobs --window=Jobs >/dev/null 2>&1; then
+    echo "🗂️  Opened Rex's Jobs session, so the session name always shows."
+  else
+    echo "⚠️  Could not open Rex's Jobs session; the next 'chezmoi apply' tries again." >&2
+  fi
+  exit 0
+fi
+
+tab="$("$rex" --autostart=false --timeout 5s window ls -s Jobs --json 2>/dev/null \
+  | jq -r 'any((.windows // .)[]?; ((.label? // "") | sub("^[0-9]+\u2060 +"; "")) == "Jobs")' 2>/dev/null)" || exit 0
+if [ "$tab" != true ]; then
+  if "$rex" --autostart=false --timeout 5s window new -s Jobs Jobs --focus=false >/dev/null 2>&1; then
+    echo "🗂️  Reopened the Jobs tab in Rex's Jobs session."
+  else
+    echo "⚠️  Could not reopen the Jobs tab in Rex's Jobs session; the next 'chezmoi apply' tries again." >&2
+  fi
+fi
+
+exit 0
+
+# vim:ft=zsh

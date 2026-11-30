@@ -37,6 +37,8 @@ EOS
     # CLI, exits 1 when the ls fixture has no Jobs session; `block close`
     # notes in JOB_FAKE_REX_CLOSING_SEEN whether $JOB_STATE_ROOT/.rex_closing
     # lists the block at that moment, then exits JOB_FAKE_REX_CLOSE_RC.
+    # `window ls` prints the JOB_FAKE_REX_WINDOWS fixture when it exists
+    # (the Jobs session's tabs and their labels), else no tabs.
     job_fixture_script "$JOB_FX/rex" <<'EOS'
 #!/bin/sh
 printf '%s\n' "$*" >> "$JOB_FAKE_REX_LOG"
@@ -51,6 +53,9 @@ case "$*" in
   *' block ls '*)
     case $(emit "$JOB_FAKE_REX_LS") in *'"label":"Jobs"'*) ;; *) exit 1 ;; esac
     emit "$JOB_FAKE_REX_BLOCKS"
+    ;;
+  *' window ls '*)
+    if [ -f "${JOB_FAKE_REX_WINDOWS:-}" ]; then emit "$JOB_FAKE_REX_WINDOWS"; else echo '{"windows":[]}'; fi
     ;;
   *' block close '*)
     for a; do last=$a; done
@@ -88,6 +93,7 @@ EOS
       JOB_PUEUE_BIN="$JOB_FX/pueue" JOB_TMUX_BIN="$JOB_FX/tmux" JOB_REX_BIN="$JOB_FX/rex" \
       JOB_FAKE_REX_LOG="$JOB_SANDBOX/rex.log" JOB_FAKE_REX_CLOSING_SEEN="$JOB_SANDBOX/closing.seen" \
       JOB_FAKE_REX_LS="$JOB_SANDBOX/ls.json" JOB_FAKE_REX_BLOCKS="$JOB_SANDBOX/blocks.json" \
+      JOB_FAKE_REX_WINDOWS="$JOB_SANDBOX/windows.json" \
       JOB_FOLLOW_DELAY=0 XDG_CACHE_HOME="$JOB_SANDBOX/cache"
     printf '%s\n' '{"blocks":[]}' > "$JOB_FAKE_REX_BLOCKS"
     printf '%s\n' '{"sessions":[{"session_id":"session:main","label":"Main"}]}' \
@@ -329,8 +335,31 @@ $(printf 'b%.0s' $(seq 1 99))"
       }
       When call stale
       The output should equal "--autostart=false --timeout 2s ls --json
+--autostart=false --timeout 2s window ls -s Jobs --json
 --autostart=false --timeout 2s block ls -s Jobs --json
 --autostart=false --timeout 2s block close -s Jobs block:b9"
+    End
+
+    # The Jobs session keeps a tab of its own, labelled Jobs, so the session
+    # (and its name in the tab bar) never goes away
+    # (run_after_62-rex-jobs-session). No follower names its block, and it
+    # must never be closed — after a server restart too, when only its label
+    # is the same.
+    # Labelled as rex-tab-numbers numbers it: "2<U+2060> Jobs".
+    It 'never closes the tab labelled Jobs, and still closes the stale one'
+      kept() {
+        jobs_session
+        jq -nc '{blocks: [
+          {block_id: "block:home", label: "shell", placement: "placed", window_id: "window:home"},
+          {block_id: "block:b9", label: "shell", placement: "placed", window_id: "window:w"}]}' \
+          > "$JOB_FAKE_REX_BLOCKS"
+        print -r -- '{"windows":[{"window_id":"window:home","label":"2\u2060 Jobs"},{"window_id":"window:w","label":"1\u2060 old job"}]}' \
+          > "$JOB_FAKE_REX_WINDOWS"
+        reconcile || return 1
+        closes
+      }
+      When call kept
+      The output should equal "-s Jobs block:b9"
     End
 
     It 'still reconciles when JOB_FOLLOW_DELAY is not a number'
@@ -701,9 +730,9 @@ block:b9"
       }
       When call calls
       # First job: whoami, reconcile's ls (no Jobs session), the opener's
-      # ls and new. Second: whoami, reconcile's ls and block ls, then the
-      # opener's ls and window new.
-      The line 1 of output should equal "calls=9"
+      # ls and new. Second: whoami, reconcile's ls, window ls (the Jobs tab)
+      # and block ls, then the opener's ls and window new.
+      The line 1 of output should equal "calls=10"
       The line 2 of output should equal "without=0"
     End
 
