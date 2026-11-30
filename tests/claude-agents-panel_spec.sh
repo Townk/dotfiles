@@ -290,7 +290,10 @@ def settle():
   Describe 'asking through troupe dialogs'
     It 'offers a new agent the start folder, the five model choices and an empty prompt'
       form() {
-        HOME=/Users/x panel_py 'fields = panel.new_agent_form("/Users/x/p")
+        # panel.HOME, not HOME=: a mise shim starting python3 under a fake
+        # HOME warns on stderr where it cannot write its cache.
+        panel_py 'panel.HOME = "/Users/x"
+fields = panel.new_agent_form("/Users/x/p")
 print([(f["type"], f["key"]) for f in fields])
 print(fields[0]["value"], fields[1]["options"], fields[2]["height"])'
       }
