@@ -2,13 +2,14 @@
 #
 #   run_before_06-backup-unmanaged-rex-config   keeps ONE copy of the config
 #       that existed before chezmoi owned the file;
-#   run_onchange_after_59-reload-rex            tells a running server to
-#       re-read the file — after checking it, and without ever starting one.
+#   run_after_59-reload-rex                     tells a running server to
+#       re-read the file — after checking it, without ever starting one, and
+#       until it lands once per rendered file (a stamp, not run_onchange).
 #
 # Both are run for real, rendered, against a stub `rex` that logs its argv.
 Describe 'Rex config hooks'
   BACKUP_HOOK="$SHELLSPEC_PROJECT_ROOT/home/.chezmoiscripts/run_before_06-backup-unmanaged-rex-config.sh.tmpl"
-  RELOAD_HOOK="$SHELLSPEC_PROJECT_ROOT/home/.chezmoiscripts/run_onchange_after_59-reload-rex.sh.tmpl"
+  RELOAD_HOOK="$SHELLSPEC_PROJECT_ROOT/home/.chezmoiscripts/run_after_59-reload-rex.sh.tmpl"
 
   # Neither template has per-example input: both are rendered once for the
   # file and hard-linked into each example's sandbox. The fake rex an example
@@ -34,7 +35,9 @@ Describe 'Rex config hooks'
   BeforeEach 'setup'
 
   backup() { env HOME="$RH_HOME" XDG_STATE_HOME="$RH_HOME/.local/state" sh "$RH_TMP/backup.sh"; }
-  reload() { env HOME="$RH_HOME" MUX_REX_BIN="${1-$RH_TMP/rex}" PATH=/usr/bin:/bin sh "$RH_TMP/reload.sh"; }
+  reload() { env HOME="$RH_HOME" XDG_STATE_HOME="$RH_HOME/.local/state" MUX_REX_BIN="${1-$RH_TMP/rex}" PATH=/usr/bin:/bin sh "$RH_TMP/reload.sh"; }
+  reloads() { grep -c 'config reload' "$RH_TMP/rex.log" 2>/dev/null || true; }
+  rstamp() { [ -s "$RH_HOME/.local/state/rex/config-reloaded" ] && print stamped || print none; }
   calls() { spec_stub_calls "$RH_TMP" rex; }
   kept() { cat "$RH_HOME/.local/state/rex/init.lua.pre-chezmoi" 2>/dev/null; }
 
@@ -122,11 +125,39 @@ Describe 'Rex config hooks'
       The output should equal ""
     End
 
-    It 'reloads when either the template or the keymap data changes'
-      src() { cat "$RELOAD_HOOK"; }
-      When call src
-      The output should include 'dot_config/rex/init.lua.tmpl" | sha256sum'
-      The output should include '.chezmoidata/keymap.yaml" | sha256sum'
+    It 'stamps a reload that landed, and is a no-op while the file is unchanged'
+      with_conf
+      run() { reload >/dev/null; reload; reloads; rstamp; }
+      When call run
+      The output should equal "1
+stamped"
+    End
+
+    It 'reloads again when the rendered file changes'
+      with_conf
+      run() { reload >/dev/null; print -r -- '-- conf v2' >"$RH_HOME/.config/rex/init.lua"; reload >/dev/null; reloads; }
+      When call run
+      The output should equal "2"
+    End
+
+    # The first apply on a new Mac (work laptop, 2026-11-30) ran this before
+    # init.lua existed; run_onchange spent the hook and the server never
+    # got the file. With no server, or no file, it must stay unspent.
+    It 'retries on the next apply after a no-op with no server, then lands'
+      with_conf
+      run() { STUB_SERVER=down reload; rstamp; reload >/dev/null; reloads; rstamp; }
+      When call run
+      The output should equal "none
+1
+stamped"
+    End
+
+    It 'does not stamp a config that failed the check, so the fix reloads'
+      with_conf
+      run() { STUB_CHECK=bad reload 2>/dev/null; rstamp; reload >/dev/null; reloads; }
+      When call run
+      The output should equal "none
+1"
     End
   End
 End

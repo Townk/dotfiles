@@ -116,6 +116,11 @@ spec_helper_own_tmpbase() {
   # written by rex-modal: never the human's real one.
   MUX_REX_GEOM_FILE="$SPEC_HELPER_TMPBASE/rex-geom"
   export MUX_REX_GEOM_FILE
+  # 61-rex-settings turns on the Rex app's Remote Control with `defaults
+  # write` — the human's REAL preferences. No spec may reach them: the hook
+  # runs `false` instead unless a spec points this at its own stub.
+  REX_DEFAULTS_BIN=false
+  export REX_DEFAULTS_BIN
   # mise derives its config/data/state/cache dirs from XDG_*, so a spec that
   # moves XDG_CONFIG_HOME also moves mise's GLOBAL config away from the real
   # ~/.config/mise. mise (2026.11.15+) then meets the real config.toml walking

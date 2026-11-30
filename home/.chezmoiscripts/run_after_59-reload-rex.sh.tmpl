@@ -10,6 +10,16 @@ set -eu
 # 58-reload-tmux, for the same reason — the drift is silent and reads as a bug
 # in the file you just edited.
 #
+# CATCH UP, DON'T FIRE ONCE. This used to be run_onchange, keyed on the
+# template's inputs: chezmoi records a run_onchange script as done however it
+# ended, so an apply that ran it before init.lua existed, or with no server
+# up, spent it — and the server never got the file (the work laptop,
+# 2026-11-30). Now it runs on every apply and keys on the RENDERED file
+# itself: a STAMP of the init.lua last handed to a running server. A reload
+# that cannot happen leaves the stamp alone and the next apply tries again.
+# (A server started later reads the file at startup; the one extra reload
+# that follows is harmless.)
+#
 # Two rules that differ from the tmux hook:
 #
 #   * CHECK FIRST. `rex config check` loads the file with this rex binary and
@@ -18,17 +28,15 @@ set -eu
 #     with whatever subset of it parsed.
 #   * NEVER START A SERVER. The CLI autostarts one by default; an apply on a
 #     machine where Rex is installed but not running must stay a no-op.
-#
-# Hashes: the inputs that can change what the server should be running.
-#
-# init.lua:    {{ include "dot_config/rex/init.lua.tmpl" | sha256sum }}
-# keymap data: {{ include ".chezmoidata/keymap.yaml" | sha256sum }}
-# app settings (rendered into init.lua): {{ .rexSettings | toJson | sha256sum }}
 
 conf="$HOME/.config/rex/init.lua"
+stamp="${XDG_STATE_HOME:-$HOME/.local/state}/rex/config-reloaded"
+
+[ -f "$conf" ] || exit 0
+have="$(cksum <"$conf")"
+[ "$(cat "$stamp" 2>/dev/null || true)" = "$have" ] && exit 0
 
 {{ includeTemplate "rex-bin.sh.tmpl" . }}
-[ -f "$conf" ] || exit 0
 
 # No server, nothing to reload.
 "$rex" --autostart=false whoami >/dev/null 2>&1 || exit 0
@@ -40,9 +48,11 @@ if ! out="$("$rex" config check "$conf" 2>&1)"; then
 fi
 
 if "$rex" --autostart=false config reload >/dev/null 2>&1; then
+  mkdir -p "${stamp%/*}"
+  printf '%s\n' "$have" >"$stamp"
   echo "🔁  Reloaded the Rex config in the running server."
 else
-  echo "⚠️  Rex rejected the config reload; run 'rex config reload' by hand." >&2
+  echo "⚠️  Rex rejected the config reload; the next 'chezmoi apply' tries again." >&2
 fi
 
 # vim:ft=sh

@@ -1,0 +1,79 @@
+#!/bin/sh
+set -eu
+
+# Push the Rex app settings in chezmoi's data to this machine's Rex app.
+#
+# The Rex app keeps fonts, pane chrome and its themes in its own
+# preferences, not in a file. The list is `rexSettings` in .chezmoidata/mux.yaml; the generated
+# init.lua carries it as the `settings_apply` action, and this hook runs that
+# action on every connected Mac app of this machine. It runs after
+# 59-reload-rex, which is what makes the running server know the new list.
+#
+# CATCH UP, DON'T FIRE ONCE. This used to be run_onchange: chezmoi records a
+# run_onchange script as done however it ended, so the first apply on a new
+# machine — Rex closed, or Remote Control off — "succeeded" as a silent no-op
+# and the settings never arrived (the work laptop, 2026-11-30). Now it runs on
+# every apply and keeps a STAMP of what it last pushed successfully: it is a
+# no-op while the stamp matches, and retries on every apply until one lands.
+#
+# Rules:
+#   * NEVER START A SERVER, and never fail the apply: no rex, no jq, no server
+#     or no app is a silent no-op — and leaves the stamp alone, so the next
+#     apply with the app open pushes.
+#   * Only apps connected over the local socket: an iPad on the tailnet has
+#     its own fonts and its own screen.
+#   * Remote Control (Settings → General) must be on for the app to be told
+#     anything. It is the dotfiles' setting, like the rest of this list: on a
+#     Mac this hook turns it on (rex.client.remoteControl; the app reads it
+#     live). $REX_DEFAULTS_BIN is the test seam — specs never touch the real
+#     preferences.
+#
+# The inputs that change what the app should show: the settings list, and the
+# colours (settings_apply imports the Ghostty theme 54-generate-theme writes).
+want="{{ printf "%s%s%s" (.rexSettings | toJson) (include ".chezmoidata/theme.yaml") (include "../custom-builds/theme/templates/ghostty.tmpl") | sha256sum }}"
+stamp="${XDG_STATE_HOME:-$HOME/.local/state}/rex/settings-applied"
+[ "$(cat "$stamp" 2>/dev/null || true)" = "$want" ] && exit 0
+
+{{ includeTemplate "rex-bin.sh.tmpl" . }}
+command -v jq >/dev/null 2>&1 || exit 0
+
+clients="$("$rex" --autostart=false client ls --json 2>/dev/null)" || exit 0
+
+# "<client id> <a session it shows>" per local, connected Mac app. `rex do`
+# needs a session to act in once there is more than one.
+targets="$(printf '%s' "$clients" | jq -r '
+  (.clients? // .)[]?
+  | select(.info.kind? == "app" and .info.platform? == "macos"
+           and .connection_state? == "connected" and .principal.transport? == "unix")
+  | select((.session_ids // []) | length > 0)
+  | "\(.client_id) \(.session_ids[0])"' 2>/dev/null)" || exit 0
+[ -n "$targets" ] || exit 0
+
+{{ if eq .chezmoi.os "darwin" -}}
+defaults="${REX_DEFAULTS_BIN:-defaults}"
+if [ "$("$defaults" read com.superlogical.rex rex.client.remoteControl 2>/dev/null || true)" != 1 ]; then
+  "$defaults" write com.superlogical.rex rex.client.remoteControl -bool true 2>/dev/null \
+    && echo "🔓  Turned on Remote Control in the Rex app."
+fi
+{{ end -}}
+
+applied=0
+while read -r client session; do
+  if "$rex" --autostart=false -C "$client" do -s "$session" settings_apply >/dev/null 2>&1; then
+    applied=1
+  else
+    echo "⚠️  Could not apply the Rex app settings to $client; the next 'chezmoi apply' tries again." >&2
+  fi
+done <<EOF
+$targets
+EOF
+
+if [ "$applied" = 1 ]; then
+  mkdir -p "${stamp%/*}"
+  printf '%s\n' "$want" >"$stamp"
+  echo "🎛️  Applied the Rex app settings."
+fi
+
+exit 0
+
+# vim:ft=sh

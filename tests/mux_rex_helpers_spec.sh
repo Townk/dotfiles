@@ -491,12 +491,12 @@ Describe 'the Rex app bundle path'
     Skip if 'complete-only: renders four chezmoi templates (~110 ms)' spec_complete_only
     preambles() {
       local f
-      for f in run_onchange_after_59-reload-rex run_after_60-rex-main-session run_onchange_after_61-rex-settings; do
+      for f in run_after_59-reload-rex run_after_60-rex-main-session run_after_61-rex-settings; do
         render "$HOOKS/$f.sh.tmpl" | sed -n '/^rex="${MUX_REX_BIN:-}"$/,/|| exit 0$/p' | shasum | cut -d' ' -f1
       done | sort -u | wc -l | tr -d ' '
       render "$HOOKS/run_after_60-rex-main-session.sh.tmpl" | grep -c "app=\"\$HOME/$(app_path)\""
-      grep -c 'includeTemplate "rex-bin.sh.tmpl"' "$HOOKS"/run_onchange_after_59-reload-rex.sh.tmpl \
-        "$HOOKS"/run_after_60-rex-main-session.sh.tmpl "$HOOKS"/run_onchange_after_61-rex-settings.sh.tmpl | cut -d: -f2 | tr '\n' ' '
+      grep -c 'includeTemplate "rex-bin.sh.tmpl"' "$HOOKS"/run_after_59-reload-rex.sh.tmpl \
+        "$HOOKS"/run_after_60-rex-main-session.sh.tmpl "$HOOKS"/run_after_61-rex-settings.sh.tmpl | cut -d: -f2 | tr '\n' ' '
     }
     When call preambles
     The output should equal "1
