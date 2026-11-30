@@ -116,6 +116,19 @@ spec_helper_own_tmpbase() {
   # written by rex-modal: never the human's real one.
   MUX_REX_GEOM_FILE="$SPEC_HELPER_TMPBASE/rex-geom"
   export MUX_REX_GEOM_FILE
+  # mise derives its config/data/state/cache dirs from XDG_*, so a spec that
+  # moves XDG_CONFIG_HOME also moves mise's GLOBAL config away from the real
+  # ~/.config/mise. mise (2026.11.15+) then meets the real config.toml walking
+  # up from the cwd as a PROJECT config, refuses it as untrusted, and every
+  # shim aborts — `python3` included, which took 18 recobd examples down
+  # (tests/clipboard-files-ops_spec.sh). Pin them here, from the real XDG
+  # values before any spec moves them, so the toolchain the suite runs on is
+  # the one installed; a caller's own MISE_* wins.
+  MISE_CONFIG_DIR=${MISE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/mise}
+  MISE_DATA_DIR=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}
+  MISE_STATE_DIR=${MISE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/mise}
+  MISE_CACHE_DIR=${MISE_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/mise}
+  export MISE_CONFIG_DIR MISE_DATA_DIR MISE_STATE_DIR MISE_CACHE_DIR
 }
 
 # No spec may write the REAL clipboard. Code under test resolves `pbcopy`

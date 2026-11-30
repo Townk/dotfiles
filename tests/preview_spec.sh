@@ -613,6 +613,10 @@ Describe 'preview: option-shaped filenames'
 
   setup() {
     export XDG_CACHE_HOME="$SHELLSPEC_TMPBASE/cache"
+    # Same reason as the sibling groups: the sandbox hides bat's compiled
+    # cache, and bat 0.27 then BUILDS one in the empty dir on its first call
+    # (~0.26 s, blowing the 0.25 s example budget) — so read the real one.
+    export BAT_CACHE_PATH="$HOME/.cache/bat"
     ADV_TMP=$(mktemp -d)
     printf 'REAL DASH CONTENT\n'  > "$ADV_TMP/-s"
     printf 'REAL HELP CONTENT\n'  > "$ADV_TMP/help"
