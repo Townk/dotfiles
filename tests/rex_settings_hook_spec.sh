@@ -43,13 +43,14 @@ EOS
       '*settings_apply*) n=$(cat "$STUB_DIR/settle" 2>/dev/null || echo "${STUB_SETTLE:-0}"); if [ "$n" -gt 0 ]; then echo $((n - 1)) >"$STUB_DIR/settle"; echo "Error: settings_apply ran, but client action 1 of 17, client.theme.import, failed: Rex has no window to act in." >&2; exit 1; fi; [ "${STUB_DO:-ok}" = ok ] || { echo "Error: refused (test)" >&2; exit 1; } ;;' \
       '*client.window.new*) [ "${STUB_WIN:-ok}" = ok ] || { echo "Error: Rex has no window to act in." >&2; exit 1; }; [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;' \
       '*" new Main "*) [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;'
-    # `defaults read` answers $STUB_RC (empty: the key is absent, exit 1)
-    # until a `write`, which it remembers, as the real one does. On by
+    # `defaults` keeps one file per key (pref.<key>), as the real one keeps
+    # the domain: `write` stores (a bool as 1/0), `read` answers it or exits 1
+    # for an absent key. Remote Control falls back to $STUB_RC — on by
     # default; the Remote Control examples say otherwise.
     spec_stub "$SH_TMP" defaults \
       'case "$1" in' \
-      '  read) if [ -f "$STUB_DIR/rc" ]; then cat "$STUB_DIR/rc"; else [ -n "${STUB_RC:-}" ] || exit 1; echo "$STUB_RC"; fi ;;' \
-      '  write) echo 1 >"$STUB_DIR/rc" ;;' \
+      '  read) f="$STUB_DIR/pref.$3"; if [ -f "$f" ]; then cat "$f"; elif [ "$3" = rex.client.remoteControl ] && [ -n "${STUB_RC:-}" ]; then echo "$STUB_RC"; else exit 1; fi ;;' \
+      '  write) v="$5"; case "$4:$5" in -bool:true) v=1 ;; -bool:false) v=0 ;; esac; printf "%s\n" "$v" >"$STUB_DIR/pref.$3" ;;' \
       'esac'
     STUB_RC=1
     export STUB_RC
@@ -96,23 +97,83 @@ rc=0
 --autostart=false -C client:mac do -s session:a settings_apply"
   End
 
+  # rexPrefs: what no action can set (tabs along the bottom edge), written
+  # into the app's defaults on every apply where Rex.app is installed.
+  prefs_match() {
+    print -r -- horizontal >"$SH_TMP/pref.Workspace.tabStyle"
+    print -r -- bottom >"$SH_TMP/pref.Workspace.tabBarEdge"
+    print -r -- off >"$SH_TMP/pref.Workspace.tabIconTintMode"
+  }
+  pref() { cat "$SH_TMP/pref.$1" 2>/dev/null || print absent; }
+  pref_writes() { spec_stub_calls "$SH_TMP" defaults | grep -c '^write com.superlogical.rex Workspace\.' || true; }
+
+  Describe 'Rex preferences no action can set'
+    It 'writes each one that differs, and says it shows when Rex starts'
+      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"
+      print -r -- top >"$SH_TMP/pref.Workspace.tabBarEdge"
+      run() { hook | grep '📝'; pref Workspace.tabStyle; pref Workspace.tabBarEdge; pref Workspace.tabIconTintMode; }
+      When call run
+      The output should equal "📝  Set Rex's Workspace.tabStyle to horizontal (Rex reads it when it starts).
+📝  Set Rex's Workspace.tabBarEdge to bottom (Rex reads it when it starts).
+📝  Set Rex's Workspace.tabIconTintMode to off (Rex reads it when it starts).
+horizontal
+bottom
+off"
+    End
+
+    It 'leaves the ones that already match alone'
+      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"; prefs_match
+      run() { hook >/dev/null; pref_writes; }
+      When call run
+      The output should equal "0"
+    End
+
+    # A running Rex that quits may write back what it holds in memory (the
+    # mini, 2026-11-30: tabs on top after a probe); the next apply fixes it
+    # even though the settings stamp is current.
+    It 'puts one right on the next apply even when the settings stamp is current'
+      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"; prefs_match
+      mkdir -p "$SH_TMP/home/.local/state/rex"
+      sed -n 's/^want="\(.*\)"$/\1/p' "$SH_TMP/hook.sh" >"$SH_TMP/home/.local/state/rex/settings-applied"
+      print -r -- top >"$SH_TMP/pref.Workspace.tabBarEdge"
+      run() { hook | grep -c '📝'; pref Workspace.tabBarEdge; calls | grep -c settings_apply || true; }
+      When call run
+      The output should equal "1
+bottom
+0"
+    End
+
+    It 'never touches them where Rex.app is not installed'
+      run() { hook >/dev/null; pref_writes; pref Workspace.tabBarEdge; }
+      When call run
+      The output should equal "0
+absent"
+    End
+
+  End
+
   # The work laptop, 2026-11-30, third try: closing Rex's last window had
   # quit it, and the apply could only report "no server". On a fresh Mac the
   # apply is the one chance to set Rex up, so it starts the app itself.
   Describe 'Rex installed but not running'
     installed() {
-      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"
+      SH_APP="$SH_TMP/Rex.app"; mkdir -p "$SH_APP"; prefs_match
       # Before the launch only a CLI client is there; after it, the app.
       print -r -- '{"clients":[{"client_id":"client:cli","info":{"kind":"cli","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected"}]}' >"$SH_TMP/clients.json"
       print -r -- "$SH_CLIENTS" >"$SH_TMP/clients.launched.json"
     }
     opens() { spec_stub_calls "$SH_TMP" open; }
 
-    It 'launches the app in the background, waits for it, and pushes'
-      installed
+    # A fresh Mac: the prefs are unset too, and are written BEFORE the
+    # launch, so the first launch reads them.
+    It 'writes the prefs, launches the app in the background, waits for it, and pushes'
+      installed; rm -f "$SH_TMP"/pref.Workspace.*
       run() { hook; opens; calls | grep settings_apply; stamp | grep -c -E '^[0-9a-f]{64}$'; }
       When call run
-      The output should equal "🚀  Launched Rex to apply its settings.
+      The output should equal "📝  Set Rex's Workspace.tabStyle to horizontal (Rex reads it when it starts).
+📝  Set Rex's Workspace.tabBarEdge to bottom (Rex reads it when it starts).
+📝  Set Rex's Workspace.tabIconTintMode to off (Rex reads it when it starts).
+🚀  Launched Rex to apply its settings.
 🎛️  Applied the Rex app settings.
 rc=0
 -g $SH_TMP/Rex.app
@@ -138,7 +199,9 @@ rc=0
 
     It 'never launches once the stamp is current'
       installed
-      run() { hook >/dev/null; : >"$SH_TMP/open.log"; hook >/dev/null; wc -l <"$SH_TMP/open.log" | tr -d ' '; }
+      mkdir -p "$SH_TMP/home/.local/state/rex"
+      sed -n 's/^want="\(.*\)"$/\1/p' "$SH_TMP/hook.sh" >"$SH_TMP/home/.local/state/rex/settings-applied"
+      run() { hook >/dev/null; opens | wc -l | tr -d ' '; }
       When call run
       The output should equal "0"
     End

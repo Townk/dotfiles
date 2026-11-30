@@ -36,6 +36,42 @@ set -eu
 #     live). $REX_DEFAULTS_BIN is the test seam — specs never touch the real
 #     preferences.
 #
+{{ if eq .chezmoi.os "darwin" -}}
+defaults="${REX_DEFAULTS_BIN:-defaults}"
+# Where Rex.app is, if anywhere. Seam: $REX_APP_PATH (set, even empty, wins).
+rex_app="${REX_APP_PATH-}"
+if [ -z "${REX_APP_PATH+set}" ]; then
+  for d in /Applications/Rex.app "$HOME/Applications/Rex.app"; do
+    [ -d "$d" ] && { rex_app="$d"; break; }
+  done
+fi
+
+# REX PREFS (rexPrefs in .chezmoidata/mux.yaml): app preferences no action
+# can set — the bottom tab bar is one — written straight into the app's
+# defaults domain. Checked on EVERY apply, before the stamp below can end the
+# hook: they are not part of what settings_apply pushes, and a running app
+# that quits may write back what it holds in memory, which the next apply
+# then puts right. The app reads them at launch, so a fresh Mac has them
+# before Rex first starts (the launch below comes after), and a running Rex
+# shows them from its next start. Only where Rex.app is installed.
+rex_pref() {
+  want_v="$3"
+  case "$2" in bool) case "$3" in true) want_v=1 ;; false) want_v=0 ;; esac ;; esac
+  [ "$("$defaults" read com.superlogical.rex "$1" 2>/dev/null || true)" = "$want_v" ] && return 0
+  if "$defaults" write com.superlogical.rex "$1" "-$2" "$3" 2>/dev/null; then
+    echo "📝  Set Rex's $1 to $3 (Rex reads it when it starts)."
+  else
+    echo "⚠️  Could not set Rex's $1 to $3; the next 'chezmoi apply' tries again." >&2
+  fi
+  return 0
+}
+if [ -n "$rex_app" ] && [ -d "$rex_app" ]; then
+{{- range .rexPrefs }}
+  rex_pref {{ .key | quote }} {{ .type | quote }} {{ .value | toString | quote }}
+{{- end }}
+fi
+{{ end -}}
+
 # The inputs that change what the app should show: the settings list, and the
 # colours (settings_apply imports the Ghostty theme 54-generate-theme writes).
 want="{{ printf "%s%s%s" (.rexSettings | toJson) (include ".chezmoidata/theme.yaml") (include "../custom-builds/theme/templates/ghostty.tmpl") | sha256sum }}"
@@ -49,7 +85,6 @@ later="the next 'chezmoi apply' pushes them"
 command -v jq >/dev/null 2>&1 || { echo "⏭️  Rex app settings not applied: jq is not installed; $later." >&2; exit 0; }
 
 {{ if eq .chezmoi.os "darwin" -}}
-defaults="${REX_DEFAULTS_BIN:-defaults}"
 remote_control_on() {
   if [ "$("$defaults" read com.superlogical.rex rex.client.remoteControl 2>/dev/null || true)" != 1 ]; then
     "$defaults" write com.superlogical.rex rex.client.remoteControl -bool true 2>/dev/null \
@@ -67,13 +102,7 @@ remote_control_on() {
 # starts already taking actions — and wait for it to connect (default 60 x
 # 0.5 s; a first launch also unpacks the server, which is where the CLI
 # lives). Once the stamp is current this never runs again.
-# Seams: $REX_APP_PATH (where Rex.app is), $REX_OPEN_BIN (`open`).
-rex_app="${REX_APP_PATH-}"
-if [ -z "${REX_APP_PATH+set}" ]; then
-  for d in /Applications/Rex.app "$HOME/Applications/Rex.app"; do
-    [ -d "$d" ] && { rex_app="$d"; break; }
-  done
-fi
+# Seams: $REX_APP_PATH (where Rex.app is, found above), $REX_OPEN_BIN (`open`).
 find_cli() {
   for c in "${MUX_REX_BIN:-}" "$(command -v rex 2>/dev/null || true)" "$HOME/{{ .rexAppCli }}"; do
     [ -n "$c" ] && [ -x "$c" ] && { printf '%s\n' "$c"; return 0; }

@@ -158,6 +158,20 @@ rexSettings:
   - {action: client.setting.interface.active_panes.fade, value: both}
   - {action: client.setting.interface.active_panes.active_border, value: true}
   - {action: client.setting.interface.active_panes.active_border_animation, value: fade}
+  # The rest of the owner's Interface choices, read off the mini's stored
+  # preferences (2026-11-30; Rex stores only what differs from its defaults)
+  # and mapped to the action that writes each key, measured on the app:
+  #   appearance.style classic            Workspace.interfaceStyle = useTheme
+  #   appearance.glass true               Workspace.usesPaneGlass = true
+  #   toolbar.auto_hide_toolbar always_show  Workspace.toolbarBehavior = alwaysShow
+  #   active_panes.inactive_window true   Workspace.usesStandardInactiveWindowPaneStyles
+  # NOT toolbar.layout: `above` gives horizontal tabs but also moves them to
+  # the TOP edge (it rewrites Workspace.tabBarEdge), and tabs along the
+  # bottom have no action at all. The tab bar is set in rexPrefs below.
+  - {action: client.setting.interface.appearance.style, value: classic}
+  - {action: client.setting.interface.appearance.glass, value: true}
+  - {action: client.setting.interface.toolbar.auto_hide_toolbar, value: always_show}
+  - {action: client.setting.interface.active_panes.inactive_window, value: true}
   # Selecting text copies it, as Ghostty's `copy-on-select = clipboard` did.
   - {action: client.setting.terminal.selection.copy_on_select, value: true}
   # Programs' colours are drawn as sent: "Improve Text Contrast" lightens
@@ -177,3 +191,18 @@ rexSettings:
   # scheme; the rest of macOS is untouched.)
   - {action: client.setting.themes.dark.palette, value: chezmoi-system}
   - {action: client.setting.interface.appearance.scheme, value: dark}
+
+# Rex app preferences that NO `client.setting.*` action can set, written
+# straight into the app's defaults domain (com.superlogical.rex) by
+# 61-rex-settings on every apply where one differs. The app reads these at
+# LAUNCH only — a running app keeps what it has in memory and does not write
+# them back — so on a fresh Mac (Rex not yet started) they are in place
+# before the first launch, and on a running one they show from Rex's next
+# start. Values from the owner's mini (2026-11-30).
+#   type: the `defaults write` type flag (string, bool, int, float).
+rexPrefs:
+  # Horizontal tabs along the BOTTOM edge of the window.
+  - {key: Workspace.tabStyle, type: string, value: horizontal}
+  - {key: Workspace.tabBarEdge, type: string, value: bottom}
+  # Tab icons are not tinted.
+  - {key: Workspace.tabIconTintMode, type: string, value: "off"}
