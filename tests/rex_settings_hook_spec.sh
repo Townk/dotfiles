@@ -20,7 +20,6 @@ Describe 'Rex settings hook'
  {"client_id":"client:ipad","info":{"kind":"app","platform":"ios"},"principal":{"transport":"tailscale"},"connection_state":"connected","session_ids":["session:a"]},
  {"client_id":"client:remote-mac","info":{"kind":"app","platform":"macos"},"principal":{"transport":"tailscale"},"connection_state":"connected","session_ids":["session:a"]},
  {"client_id":"client:gone","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"lost","session_ids":["session:a"]},
- {"client_id":"client:idle","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected"},
  {"client_id":"client:cli","info":{"kind":"cli","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected"}]}
 EOS
     SH_CLIENTS=$(<"$SH_FIX/clients.json")
@@ -34,9 +33,14 @@ EOS
     print -r -- "$SH_CLIENTS" >"$SH_TMP/clients.json"
     print -rn -- "$SH_RENDER_ERR" >"$SH_TMP/render.err"
     # `client ls` answers from clients.json, or exits 4 with no server.
-    # settings_apply: STUB_DO=ok succeeds, =needs-session only with -s (a
-    # server with several sessions), anything else is refused.
-    spec_fake_rex "$SH_TMP" '*settings_apply*) case "${STUB_DO:-ok}" in ok) exit 0 ;; needs-session) case " $* " in *" -s "*) exit 0 ;; esac; exit 1 ;; *) exit 1 ;; esac ;;'
+    # settings_apply: STUB_DO=ok succeeds, anything else is refused with an
+    # error of Rex's shape. A window opened (client.window.new, or `new Main`
+    # making the first session) shows by swapping in clients.after.json; with
+    # STUB_WIN=refused the app refuses the window the way a windowless one does.
+    spec_fake_rex "$SH_TMP" \
+      '*settings_apply*) [ "${STUB_DO:-ok}" = ok ] || { echo "Error: refused (test)" >&2; exit 1; } ;;' \
+      '*client.window.new*) [ "${STUB_WIN:-ok}" = ok ] || { echo "Error: Rex has no window to act in." >&2; exit 1; }; [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;' \
+      '*" new Main "*) [ ! -f "$STUB_DIR/clients.after.json" ] || cp "$STUB_DIR/clients.after.json" "$STUB_DIR/clients.json" ;;'
     # `defaults read` answers $STUB_RC (empty: the key is absent, exit 1).
     # On by default; the Remote Control examples say otherwise.
     spec_stub "$SH_TMP" defaults \
@@ -48,7 +52,8 @@ EOS
 
   hook() {
     env HOME="$SH_TMP/home" XDG_STATE_HOME="$SH_TMP/home/.local/state" \
-      MUX_REX_BIN="${1-$SH_TMP/rex}" REX_DEFAULTS_BIN="$SH_TMP/defaults" sh "$SH_TMP/hook.sh"
+      MUX_REX_BIN="${1-$SH_TMP/rex}" REX_DEFAULTS_BIN="$SH_TMP/defaults" \
+      REX_WINDOW_WAIT_STEPS=3 REX_WINDOW_WAIT_STEP=0 sh "$SH_TMP/hook.sh"
     print -r -- "rc=$?"
   }
   calls() { spec_stub_calls "$SH_TMP" rex; }
@@ -68,41 +73,75 @@ EOS
     The output should equal "1"
   End
 
-  It 'runs settings_apply on every local Mac app: in a session it shows, or with none'
+  It 'runs settings_apply on the local Mac app only, in a session it shows'
     run() { hook; calls | grep settings_apply; }
     When call run
     The output should equal "🎛️  Applied the Rex app settings.
 rc=0
---autostart=false -C client:mac do -s session:a settings_apply
---autostart=false -C client:idle do settings_apply"
+--autostart=false -C client:mac do -s session:a settings_apply"
   End
 
-  # The work laptop, 2026-11-30: Rex.app launched with its wizard skipped is
-  # connected but shows no session. The settings are the app's: push anyway.
-  It 'pushes to an app with no window open'
-    print -r -- '{"clients":[{"client_id":"client:fresh","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected","session_ids":[]}]}' >"$SH_TMP/clients.json"
-    run() { hook; calls | grep settings_apply; stamp | grep -c -E '^[0-9a-f]{64}$'; }
-    When call run
-    The output should equal "🎛️  Applied the Rex app settings.
+  # The work laptop, 2026-11-30: Rex.app launched with its first-run wizard
+  # skipped is connected but has NO WINDOW, and the server no session. Every
+  # client action fails there ("Rex has no window to act in").
+  Describe 'an app with no window open'
+    fresh() {
+      print -r -- '{"clients":[{"client_id":"client:fresh","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected","session_ids":[]}]}' >"$SH_TMP/clients.json"
+      print -r -- '{"clients":[{"client_id":"client:fresh","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected","session_ids":["session:new"]}]}' >"$SH_TMP/clients.after.json"
+    }
+    no_sessions() { print -r -- '{"sessions":[]}' >"$SH_TMP/sessions.json"; }
+
+    It 'opens a window, then applies the settings in the session it shows'
+      fresh
+      run() { hook; calls | grep -E 'window.new|new Main|settings_apply'; stamp | grep -c -E '^[0-9a-f]{64}$'; }
+      When call run
+      The output should equal "🪟  Opened a Rex window to apply the settings in.
+🎛️  Applied the Rex app settings.
 rc=0
---autostart=false -C client:fresh do settings_apply
+--autostart=false -C client:fresh do client.window.new
+--autostart=false -C client:fresh do -s session:new settings_apply
 1"
-  End
+    End
 
-  It 'falls back to a session on the server when the action needs one'
-    print -r -- '{"clients":[{"client_id":"client:fresh","info":{"kind":"app","platform":"macos"},"principal":{"transport":"unix"},"connection_state":"connected"}]}' >"$SH_TMP/clients.json"
-    export STUB_DO=needs-session
-    run() { hook >/dev/null; calls | grep settings_apply; }
-    When call run
-    The output should equal "--autostart=false -C client:fresh do settings_apply
---autostart=false -C client:fresh do -s session:main settings_apply"
+    It 'makes the first session when the app refuses a window and the server has none'
+      fresh; no_sessions
+      export STUB_WIN=refused
+      run() { hook; calls | grep -E 'new Main|settings_apply'; }
+      When call run
+      The output should equal "🪟  Opened a Rex window to apply the settings in.
+🎛️  Applied the Rex app settings.
+rc=0
+--autostart=false new Main
+--autostart=false -C client:fresh do -s session:new settings_apply"
+    End
+
+    It 'never adds a session when the server already has one, and says why'
+      fresh
+      export STUB_WIN=refused
+      run() { hook; calls | grep -c -E ' new Main|settings_apply' || true; stamp; }
+      When call run
+      The output should equal "rc=0
+0
+none"
+      The error should include "Could not open a Rex window"
+      The error should include "Rex has no window to act in."
+    End
+
+    It 'gives up when the app never shows the window, and the next apply retries'
+      fresh; rm -f "$SH_TMP/clients.after.json"
+      run() { hook; stamp; }
+      When call run
+      The output should equal "rc=0
+none"
+      The error should include "did not open a window"
+    End
   End
 
   It 'stamps a push that landed, and is a no-op on the next apply'
     run() { hook >/dev/null; hook; applies; stamp | grep -c -E '^[0-9a-f]{64}$'; }
     When call run
     The output should equal "rc=0
-2
+1
 1"
   End
 
@@ -113,7 +152,7 @@ rc=0
       hook >/dev/null; applies
     }
     When call run
-    The output should equal "2"
+    The output should equal "1"
   End
 
   # The first apply on a new Mac (work laptop, 2026-11-30) ran with no app to
@@ -126,7 +165,7 @@ rc=0
     When call run
     The output should equal "rc=0
 none
-2
+1
 1"
   End
 
@@ -211,5 +250,6 @@ rc=0
     When call hook
     The output should equal "rc=0"
     The error should include "the next 'chezmoi apply' tries again"
+    The error should include "(refused (test))"
   End
 End

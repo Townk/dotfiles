@@ -21,8 +21,11 @@ set -eu
 #     no-op. With Rex installed, no jq, no server or no app open is a skip
 #     that SAYS WHY in one line — and leaves the stamp alone, so the next
 #     apply with the app open pushes.
-#   * An app with no window open (no session) still gets the settings: they
-#     are the app's, not a session's.
+#   * An app with no window open (no session) still gets the settings, but
+#     takes no client action until it has a window: the hook opens one
+#     (client.window.new) and, only if the app refuses AND the server has no
+#     session at all, makes the first one (`rex new Main`) — what Rex's own
+#     first launch does when its wizard is not skipped. Never a second one.
 #   * Only apps connected over the local socket: an iPad on the tailnet has
 #     its own fonts and its own screen.
 #   * Remote Control (Settings → General) must be on for the app to be told
@@ -66,26 +69,72 @@ if [ "$("$defaults" read com.superlogical.rex rex.client.remoteControl 2>/dev/nu
 fi
 {{ end -}}
 
+# Rex's own error from the last refused call, so a warning explains itself.
+errf="$(mktemp "${TMPDIR:-/tmp}/rex-settings.XXXXXX")"
+trap 'rm -f "$errf"' EXIT
+last_err() { sed -n '/./{s/^Error: //;p;}' "$errf" | tail -1; }
+
+# The session a client shows, or nothing.
+shown() {
+  "$rex" --autostart=false client ls --json 2>/dev/null | jq -r --arg c "$1" '
+    (.clients? // .)[]? | select(.client_id == $c) | (.session_ids // [])[0] // empty' 2>/dev/null
+}
+
+# An app with NO WINDOW takes no client action at all ("Rex has no window to
+# act in") — and settings_apply is client actions. A fresh install whose
+# first-run wizard was skipped is exactly that: no window, and no session on
+# the server either, since the wizard is what makes the first one (the work
+# laptop, 2026-11-30). Open one the way the app's own New Window does; if the
+# app refuses that too, give the server its first session the way a normal
+# first launch would ("Main", the name 60-rex-main-session gives it) — only
+# when the server has none, so an existing session is never multiplied. Then
+# wait for the app to show it.
+open_window() {
+  if ! "$rex" --autostart=false -C "$1" do client.window.new >/dev/null 2>"$errf"; then
+    # Refused, and the server already has a session: nothing more to try,
+    # and the app's own refusal is the reason to report.
+    [ -z "$("$rex" --autostart=false ls --json 2>/dev/null | jq -r '.sessions[]?.session_id' 2>/dev/null)" ] || return 1
+    "$rex" --autostart=false new Main >/dev/null 2>"$errf" || return 1
+  fi
+  i=0
+  while [ "$i" -lt "${REX_WINDOW_WAIT_STEPS:-25}" ]; do
+    s="$(shown "$1")"
+    [ -n "$s" ] && { printf '%s\n' "$s"; return 0; }
+    sleep "${REX_WINDOW_WAIT_STEP:-0.2}"
+    i=$((i + 1))
+  done
+  echo "Rex.app did not open a window" >"$errf"
+  return 1
+}
+
 # `rex do` wants a session to act in once the server has more than one. Try
-# the one the app shows; with none, no session at all (enough on a server
-# with one or none); then each session on the server. First success wins.
+# the one the app shows; then no session at all (enough on a server with one
+# or none); then each session on the server. First success wins.
 apply_to() {
   if [ "$2" != - ]; then
-    "$rex" --autostart=false -C "$1" do -s "$2" settings_apply >/dev/null 2>&1 && return 0
+    "$rex" --autostart=false -C "$1" do -s "$2" settings_apply >/dev/null 2>"$errf" && return 0
   fi
-  "$rex" --autostart=false -C "$1" do settings_apply >/dev/null 2>&1 && return 0
+  "$rex" --autostart=false -C "$1" do settings_apply >/dev/null 2>"$errf" && return 0
   for s in $("$rex" --autostart=false ls --json 2>/dev/null | jq -r '.sessions[]?.session_id' 2>/dev/null); do
-    "$rex" --autostart=false -C "$1" do -s "$s" settings_apply >/dev/null 2>&1 && return 0
+    "$rex" --autostart=false -C "$1" do -s "$s" settings_apply >/dev/null 2>"$errf" && return 0
   done
   return 1
 }
 
 applied=0
 while read -r client session; do
+  if [ "$session" = - ]; then
+    if session="$(open_window "$client")"; then
+      echo "🪟  Opened a Rex window to apply the settings in."
+    else
+      echo "⚠️  Could not open a Rex window to apply the settings in ($(last_err)); the next 'chezmoi apply' tries again." >&2
+      continue
+    fi
+  fi
   if apply_to "$client" "$session"; then
     applied=1
   else
-    echo "⚠️  Could not apply the Rex app settings to $client; the next 'chezmoi apply' tries again." >&2
+    echo "⚠️  Could not apply the Rex app settings to $client ($(last_err)); the next 'chezmoi apply' tries again." >&2
   fi
 done <<EOF
 $targets
