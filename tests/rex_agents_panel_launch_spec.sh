@@ -35,14 +35,15 @@ EOF
   # A floating layer loses about three quarters of a row to Rex's inset, so
   # it is sized two rows short of the window and centred. The focused pane
   # holds 14 rows in half the window: a 28-row window, so h = (28 - 0.75) /
-  # (28 + 0.5), 26 grid rows, and y splits what is left.
+  # (28 + 0.5), 26 grid rows; y splits what is left, less half a row (what
+  # shows sat half a row low).
   It 'floats the panel two rows short of the window, centred'
     launch() {
       sh "$LAUNCHER" >/dev/null
       jq -c '.bounds | map(. * 100000 | round / 100000)' "$STUB_REQ"
     }
     When call launch
-    The output should equal "[0.55,0.02193,0.45,0.95614]"
+    The output should equal "[0.55,0.00439,0.45,0.95614]"
   End
 
   It 'takes the whole height when it cannot tell the window rows'

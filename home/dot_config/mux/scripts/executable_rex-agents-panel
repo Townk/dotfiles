@@ -56,7 +56,9 @@ cwd=$(rex block call -b "$focused" pwd 2>/dev/null | jq -r '.pwd // empty' 2>/de
 # as meant. The window's rows are a tiled pane's rows over its share of the
 # window's height; a row is 1/(rows + 0.5) of it (as rex-modal's snap_band).
 # (rows - 0.75) rows of height is then rows - 2 grid rows, a quarter row
-# clear of either rounding edge. Unknown rows: the whole height, as before.
+# clear of either rounding edge. Centring the layer is not centring what
+# shows: the panel read 1.5 rows from the top and 0.5 from the bottom, so it
+# sits half a row above the middle. Unknown rows: the whole height, as before.
 ref=$(rex session inspect "$session" --json | jq -r --arg b "$focused" '
   [.windows[]? | select(any(.. | objects; .block_id? == $b))] | first // empty
   | [.layers[]? | select(.kind == "tiled") | .. | objects
@@ -68,7 +70,7 @@ if [ -n "$ref" ]; then
 fi
 read -r y h <<EOF
 $(awk -v r="${rows:-0}" -v f="${ref##* }" 'BEGIN {
-  if (r + 0 > 0 && f + 0 > 0) { n = r / f; if (n > 4) { h = (n - 0.75) / (n + 0.5); printf "%.5f %.5f\n", (1 - h) / 2, h; exit } }
+  if (r + 0 > 0 && f + 0 > 0) { n = r / f; if (n > 4) { h = (n - 0.75) / (n + 0.5); printf "%.5f %.5f\n", (1 - h) / 2 - 0.5 / (n + 0.5), h; exit } }
   print "0 1"
 }')
 EOF
