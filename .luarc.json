@@ -11,7 +11,7 @@
     "vim", "Snacks", "LazyVim", "jit", "bit", "bit32",
     "hs", "spoon",
     "ya", "cx", "rt", "ui", "th", "Command", "Url", "ps", "fs", "Progress",
-    "wezterm",
+    "wezterm", "rex",
     "describe", "it", "before_each", "after_each", "pending"
   ]
 }

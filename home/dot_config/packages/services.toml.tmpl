@@ -47,6 +47,20 @@
 {{- end }}
 
 {{ if eq .chezmoi.os "darwin" -}}
+# rex-tab-numbers — keep every Rex tab labelled with its position ("3 claude"),
+# through reorders by mouse too: a `rex do --all` Lua script that reacts to
+# session_view_changed (~/.config/rex/tab-numbers.lua). It ends when the Rex
+# server goes away; keep_alive brings it back for the next one, and with no
+# server the wrapper waits 30 s before exiting, so launchd never spins.
+[rex-tab-numbers]
+description    = "Rex: number every tab by its position"
+cmd            = ["{{ .chezmoi.homeDir }}/.local/libexec/rex-tab-numbers"]
+keep_alive     = true
+run_at_load    = true
+process_type   = "Background"
+log_path       = "~/.cache/rex-tab-numbers/agent.log"
+error_log_path = "~/.cache/rex-tab-numbers/agent.log"
+
 # clipboard-bridge — serve the Mac clipboard to remote clients over an SSH
 # reverse tunnel. Closes the one clipboard gap left by Zellij refusing OSC 52
 # reads: a remote `"+p` can't pull the Mac clipboard otherwise.

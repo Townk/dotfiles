@@ -1,0 +1,25 @@
+#!/bin/sh
+# rex-tab-numbers — keep Rex's tabs numbered: run ~/.config/rex/tab-numbers.lua
+# against every session of the local Rex server, for as long as it runs.
+#
+# The rex-tab-numbers launchd agent (services.toml, keep_alive) runs this and
+# starts it again when it ends: the script ends when the server goes away
+# (quit, restart, update), so the next server gets it back. With no server —
+# or no rex — it waits instead of exiting at once, so launchd is never asked
+# to restart it in a tight loop. It never starts a server.
+# $MUX_REX_BIN is the test seam, as in the apply hooks.
+
+script="${REX_TAB_NUMBERS_SCRIPT:-$HOME/.config/rex/tab-numbers.lua}"
+idle="${REX_TAB_NUMBERS_IDLE:-30}"
+
+rex="${MUX_REX_BIN:-}"
+[ -n "$rex" ] || rex="$(command -v rex 2>/dev/null || true)"
+[ -n "$rex" ] || rex="$HOME/{{ .rexAppCli }}"
+
+if [ ! -x "$rex" ] || [ ! -r "$script" ] \
+  || ! "$rex" --autostart=false whoami >/dev/null 2>&1; then
+  sleep "$idle"
+  exit 0
+fi
+
+exec "$rex" --autostart=false do --all "$script"
