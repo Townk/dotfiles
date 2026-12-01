@@ -86,6 +86,7 @@ a separate OS window with the picker's Alt+Enter.
 | --------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `nested_mux` | bool | When true, the session is built for hosting another full multiplexer (e.g. a remote over SSH). The workspace's `Run`/`Remote` action runs directly as the sole pane's command (no login-shell tab, so no MOTD flash) and every key is forwarded verbatim to the inner mux. **tmux** (D14): `prefix None`, `status off` and the `nested` key table. Either way the local bindings are `Ctrl+Alt+Space` and — on tmux — the MEH-s spellings themselves, so `Cmd+Shift+S` summons the LOCAL workspace picker from both terminals rather than passing through to the remote's. (WezTerm reaches the same bind by substituting `Ctrl+Alt+Space` when `nested-session-check` says the pane is nested; Ghostty cannot branch, which is why the split lives in the key table.) `Cmd+Shift+Alt+S` reaches the REMOTE's picker instead, by forwarding the leader chord — MEH-s cannot serve there, since the nested table now eats those bytes. The old key `nested_zellij` is still read as an alias, so existing definitions keep working. |
 | `color` | string | Optional named tint from `~/.config/wezterm/tint-palette.toml` for a nested workspace opened in a separate Ghostty window. Use this when a wrapper hides the SSH destination from automatic command classification — the classification itself still reads the workspace's own command, not the `tmux attach` the window runs. |
+| `rex_ssh_host` | string | **Rex only** (tmux ignores it and runs the action as usual). An ssh host whose own Rex server holds the workspace: opening it switches Rex for Mac to that server's `Main` session, created if missing, instead of building a local session — `name`, `action`, `tabs` and `panes` are not used. The Mac app must already be connected to that host; with no app, or several, connected there, it fails rather than guess. While it connects (~12s), a Hammerspoon status capsule says so; it clears once the app has switched, or turns into the error, which stays until clicked. In a new window (`Cmd+Shift+Alt+S`) the window opens once the host is ready, the remote `Main` replaces its fresh local session, which is then closed. |
 
 ## Nesting
 
@@ -139,5 +140,14 @@ differs:
   focus-or-create looks up.
 - `size` on a tiled pane is honoured as a percentage (`30%`); a cell count is
   ignored, because Rex splits by ratio. Floating sizes accept both.
-- `nested_mux` and `color` are ignored. Opening a workspace in a separate
-  window is not available yet.
+- `nested_mux` and `color` are ignored.
+- A workspace opens in a new app window on its own chord (`Cmd+Shift+Alt+S`,
+  `quick-launch open-window`): one that is open is shown there, one that is
+  not is built into the window's fresh session.
+- A workspace with `rex_ssh_host` opens that host's `Main` session in the app,
+  in this window or a new one (see Workspace-Only Fields). When an app window
+  already shows it, either chord only brings that window to the front — no
+  ssh, no new window, no new session. "Already shows it" is read from the
+  app's windows (via Hammerspoon): a title ending in ` - Main` whose tabs are
+  not those of a local session named `Main`, while that host is the only
+  one. `Main` is created only when the host has none, under a lock there.
