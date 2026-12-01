@@ -65,6 +65,9 @@ local PAD_H, ICON_SIZE, LABEL_SIZE = 14, 18, 11.5
 local BAR_H, BAR_SEGS, BAR_GAP, PCT_W = 8, 32, 2, 38
 local CANCEL_W, CANCEL_MARGIN, CANCEL_RESERVE = 24, 12, 30
 
+-- The capsule column's geometry, for osd.status to sit beside it.
+M.layout = { w = CAP_W, h = CAP_H, margin = MARGIN, gap = GAP }
+
 local theme = osd.capsuleTheme
 local watcher = nil
 local timer = nil
