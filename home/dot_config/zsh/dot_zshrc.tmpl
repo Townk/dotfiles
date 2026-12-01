@@ -139,6 +139,11 @@ unset _gpgfwd_marker
 #   - live, has a client     → spawn a fresh anonymous session
 #                              (so Cmd+N etc. get their own mux)
 if _zsh_should_autoattach_mux; then
+{{- if eq .profile "dev-shell" }}
+  # This box's sessions live in its Rex server (lingering), reached from Rex
+  # for Mac — not in a tmux started by whichever login shell came first.
+  print -r -- "Rex: open host \"Cruise Shell\" in Rex for Mac to reach this box's sessions"
+{{- else }}
   # Remote logins print a full-screen MOTD (pam_motd) before the mux grabs the
   # alternate screen. Wipe the primary buffer + scrollback first so it doesn't
   # flash on attach, nor reappear when the mux restores the primary buffer on
@@ -182,6 +187,7 @@ if _zsh_should_autoattach_mux; then
   # shell rather than leaving the terminal with nothing.
   unset _mux_backend
   unset -f _ql_seed_main 2>/dev/null
+{{- end }}
 fi
 unset -f _zsh_should_autoattach_mux 2>/dev/null
 
