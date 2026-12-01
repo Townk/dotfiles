@@ -92,6 +92,32 @@ EOF
     The output should equal ''
   End
 
+  # A remote host: no window to see, so Quick Launch's mark stands for the
+  # window checks (osascript is made to fail every one of them here).
+  It 'closes a marked session'\''s window when its app still shows it, and drops the mark'
+    marked() {
+      export XDG_RUNTIME_DIR="$WC_TMP/run" WC_WINDOWS=1 WC_MAIN=''
+      mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
+      echo client:app >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
+      run_close
+      [ -e "$XDG_RUNTIME_DIR/rex-window-close/session:proj" ] && echo mark-left || :
+    }
+    When call marked
+    The output should include '-C client:app do client.window.close'
+    The output should not include 'mark-left'
+  End
+
+  It 'leaves the window when the mark names another app'
+    marked_other() {
+      export XDG_RUNTIME_DIR="$WC_TMP/run"
+      mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
+      echo client:gone >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
+      run_close
+    }
+    When call marked_other
+    The output should equal ''
+  End
+
   # A Quick Launch command ending: its pane was kept open, and the watcher
   # hands it over with --after-exit.
   Describe '--after-exit'

@@ -467,6 +467,11 @@ ql_rx_focus_remote_main() {
 # With [prepare] (a function), the box resolves everything first, then waits:
 # prepare runs once it is ready, and only then is the session selected — a
 # round trip later, not ~12s later. prepare failing selects nothing.
+#
+# [prepare] is the new-window path: the box then marks `Main` as shown in a
+# window of its own, which rex-window-close there closes when Main's last
+# shell exits (it cannot see the app's windows). Showing Main in the front
+# window removes the mark: that window was the user's before.
 ql_rx_open_remote_main() {
   local ssh_host="$1" prepare="${2-}" rc=0 label msg line="" prepared=1 pid
   local remote='
@@ -488,7 +493,13 @@ ql_rx_open_remote_main() {
       echo ready
       read -r go && [ "$go" = go ] || exit 7
     fi
-    $rex -C "$apps" do session.select "session_id=$sid" >/dev/null
+    $rex -C "$apps" do session.select "session_id=$sid" >/dev/null || exit $?
+    marks="${XDG_RUNTIME_DIR:-/tmp}/rex-window-close"
+    if [ "${1-}" = hold ]; then
+      mkdir -p "$marks" && printf "%s\n" "$apps" >"$marks/$sid" || :
+    else
+      rm -f "$marks/$sid"
+    fi
   '
   label="$(_mux_rx_run --timeout 3s hosts --json 2>/dev/null |
     jq -r --arg e "ssh://$ssh_host" '[.hosts[]?.host | select(.endpoints | index($e)) | .label] | first // empty')" || :
