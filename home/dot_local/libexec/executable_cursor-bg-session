@@ -1,0 +1,63 @@
+#!/usr/bin/env zsh
+# cursor-bg-session [CURSOR-AGENT PERSIST ARGS…] — start a Cursor agent as a
+# persistent session (`cursor-agent persist`), attached in this terminal.
+# cursor-bg-session --attach SESSION — attach to one already running.
+# cursor-bg-session --resume CHAT — reopen a chat that is not running, in the
+# foreground (`cursor-agent --resume`).
+#
+# Why a persistent session: it outlives its tab. It runs on Cursor's own tmux
+# server (`tmux -L cursor-agent`); /detach inside the attach leaves it running,
+# and the agents panel lists it and reattaches it in a new tab
+# (`cursor-bg-session --attach <session>`). The Workspace Trust question is
+# left to the person: no --trust is ever added.
+#
+# When the command returns 0 (a /detach, a stop, a resumed chat that ended)
+# our pane is closed, and with it the tab when it is the tab's only pane. One
+# that failed has said why itself: the pane stays, so it can be read.
+#
+# Seams: CURSOR_BIN (default: cursor-agent on PATH), REX_BIN (default: the rex the
+# mux shim finds), MUX_LIB (the shim's directory).
+# Sourcing the file defines the cus:: functions and runs nothing.
+
+source "${MUX_LIB:-$HOME/.local/lib}/mux-bootstrap.zsh"
+
+if [[ -n "${REX_BIN:-}" ]]; then
+  : "${MUX_REX_BIN:=$REX_BIN}"
+else
+  REX_BIN="$(_mux_rx_bin 2>/dev/null)" || REX_BIN=rex
+fi
+
+# cus::close_pane — close OUR pane by block id, as claude-bg-session does.
+cus::close_pane() {
+  "$REX_BIN" block close "$REX_BLOCK" >/dev/null 2>&1
+}
+
+main() {
+  emulate -L zsh
+  local agent="${CURSOR_BIN:-$(command -v cursor-agent)}"
+  if [[ -z "$agent" ]]; then
+    print -u2 "cursor-bg-session: cursor-agent not found"
+    return 127
+  fi
+
+  case "$1" in
+    --attach | --resume)
+      if (( $# != 2 )) || [[ -z "$2" ]]; then
+        print -u2 "usage: cursor-bg-session --attach SESSION | --resume CHAT"
+        return 2
+      fi
+      if [[ "$1" == --attach ]]; then
+        "$agent" persist attach "$2"
+      else
+        "$agent" --resume "$2"
+      fi
+      ;;
+    *) "$agent" persist "$@" ;;
+  esac
+  local -i rc=$?
+  (( rc )) && return rc
+  mux::in_rex && cus::close_pane
+  return 0
+}
+
+[[ "$ZSH_EVAL_CONTEXT" == *:file* ]] || main "$@"

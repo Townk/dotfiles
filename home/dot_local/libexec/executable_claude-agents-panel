@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""claude-agents-panel: every running Claude Code session, in a Rex side panel.
+"""claude-agents-panel: every running Claude Code session and Cursor agent, in a Rex side panel.
 
 Lists background and interactive sessions grouped by urgency: NEEDS YOU,
 WORKING, IDLE. Under RECENT it lists the last 5 sessions of the start folder
-that are not running. Scripted `claude -p` sessions are left out. Sessions
-started with the zsh `claude` function in Rex are background sessions, so
-they show here and survive closing their tab.
+that are not running, both kinds by recency. Scripted `claude -p` sessions
+are left out. Sessions started with the zsh `claude` function in Rex are
+background sessions, so they show here and survive closing their tab. Cursor
+agents show when they run under `cursor-agent persist`; each row's name starts
+with the Claude or the Cursor glyph of the patched font.
 ~/.config/mux/scripts/rex-agents-panel opens the panel as a floating layer
 (Cmd+Shift+A).
 
@@ -20,6 +22,8 @@ Keys:
   * R renames the session, with a troupe line dialog;
   * M opens the model chooser;
   * Ctrl+X stops the session, after a troupe confirm.
+A Cursor agent opens through ~/.local/libexec/cursor-bg-session instead, N
+starts one when the form's Agent is cursor, and R and M do not apply to it.
 The dialogs are floated by the mux shim (mux::form, mux::line, mux::confirm),
 never drawn in the panel itself.
 
@@ -30,6 +34,9 @@ Where the data comes from:
     session: the tool call under way, the turn's time, context use, subagents;
   * the session transcript: the last thing it said; for RECENT, the
     transcripts in ~/.claude/projects/<start folder>/ and their titles;
+  * `cursor-agent persist list` (CURSOR_BIN), ~/.config/cursor/chats/<md5 of the
+    folder>/<chat>/meta.json and the transcripts under ~/.cursor/projects:
+    the Cursor agents and chats;
   * Rex: which pane runs which session, and that pane's program status.
 
 Pure standard library. The colours come from the system palette through the
@@ -38,6 +45,7 @@ dialog standard in theme-common.zsh and pick-common.zsh.
 """
 
 from datetime import datetime
+import hashlib
 import json
 import os
 import re
@@ -63,6 +71,9 @@ from theme_palette import load_palette, palette_json_path  # noqa: E402
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
 BRIDGE_DIR = os.path.join(CLAUDE, "agents-panel")
+CURSOR_BIN = os.environ.get("CURSOR_BIN", "cursor-agent")
+CURSOR_PROJECTS = os.path.join(HOME, ".cursor", "projects")
+CURSOR_CHATS = os.path.join(HOME, ".config", "cursor", "chats")
 REFRESH_SECONDS = 2.0
 SELF_BLOCK = os.environ.get("REX_BLOCK", "")
 
@@ -400,6 +411,7 @@ def recent_sessions(start_cwd, live_ids, listed, cache, limit=5):
                 "model": None, "pane": None, "where": "", "where_kind": "none", "age": age(when * 1000),
                 "sub": f"stopped, nothing to reopen · {short_dir(start_cwd)}", "lost": True,
                 "facts": [("folder", short_dir(start_cwd)), ("kind", "Background session, not running now")],
+                "provider": "claude", "at": when * 1000,
             })
             continue
         entry = transcript_entry(path, cache)
@@ -414,6 +426,7 @@ def recent_sessions(start_cwd, live_ids, listed, cache, limit=5):
             "name": entry["title"], "cwd": start_cwd, "group": "recent", "model": model_tag(entry["model"]),
             "pane": None, "where": "", "where_kind": "none", "age": age(entry["mtime"] * 1000),
             "sub": f"not running · {short_dir(start_cwd)}", "facts": facts, "lost": False,
+            "provider": "claude", "at": entry["mtime"] * 1000,
         })
     return rows
 
@@ -473,6 +486,12 @@ def is_claude(word):
     return os.path.basename(word) == "claude"
 
 
+def is_cursor(word):
+    """The Cursor CLI: `agent` or `cursor-agent`, or the node it runs as, which
+    ps names by its path in cursor-agent's versions folder."""
+    return os.path.basename(word) in ("agent", "cursor-agent") or "cursor-agent/versions/" in word
+
+
 def rex_map():
     """Find every terminal pane: its tab, its foreground pid, and the pids and
     command lines of that process and its descendants (one ps per refresh)."""
@@ -495,7 +514,7 @@ def rex_map():
                     panes.append({
                         "block": bid, "window": win.get("window_id"), "session": sid,
                         "session_label": sess.get("label") or "", "tab": index,
-                        "pid": fg.get("pid"), "name": fg.get("name") or "",
+                        "pid": fg.get("pid"), "name": fg.get("name") or "", "cwd": fg.get("cwd") or "",
                     })
     table = process_table() if panes else {}
     for p in panes:
@@ -535,6 +554,40 @@ def find_pane(agent, panes):
     return None
 
 
+def find_cursor_pane(session, panes):
+    """The pane attached to a Cursor persistent session: the one whose tree runs
+    the Cursor CLI with `persist attach <session>`."""
+    tree = lambda p: p.get("tree") or [(p.get("pid"), p.get("args") or "")]
+    for p in panes:
+        for _, args in tree(p):
+            words = args.split()
+            for at in range(1, len(words) - 2):
+                if (words[at:at + 2] == ["persist", "attach"] and words[at + 2].strip("'\"") == session
+                        and any(is_cursor(w) for w in words[:at])):
+                    return p
+    return None
+
+
+def pane_status(pane):
+    """The program status Rex holds for a pane's program, or None."""
+    if not pane:
+        return None
+    st = run_json(["rex", "block", "call", "-b", pane["block"], "program_status"]) or {}
+    recs = [r for r in st.get("records") or [] if not r.get("id")]
+    return recs[0] if recs else None
+
+
+def where_of(pane, my_session, my_window):
+    """Where a running session's tab is, for its row: (text, kind)."""
+    if pane is None:
+        return "no tab", "none"
+    if pane["window"] == my_window:
+        return "this tab", "tab"
+    if pane["session"] == my_session:
+        return f"tab {pane['tab']}", "tab"
+    return f"{pane['session_label']}:{pane['tab']}", "tab"
+
+
 def sweep_snapshots(live_ids):
     """Remove the bridge snapshots of sessions that are gone: ended ones, and
     ones no listed session owns that have not been written for a day."""
@@ -554,8 +607,8 @@ def sweep_snapshots(live_ids):
             pass
 
 
-def collect(my_session, my_window, start_cwd, cache):
-    """Every running session, most urgent first, then the start folder's RECENT ones.
+def claude_rows(my_session, my_window, start_cwd, cache, panes):
+    """The Claude sessions: (running ones, the start folder's RECENT ones).
 
     Running means a live pid. A session `claude agents` lists without one is
     not running: it leaves the live groups, and if it is the start folder's it
@@ -564,16 +617,11 @@ def collect(my_session, my_window, start_cwd, cache):
     raw = run_json(["claude", "agents", "--json"]) or []
     listed = {a.get("sessionId"): a for a in raw if not a.get("pid")}
     raw = [a for a in raw if a.get("pid")]
-    panes = rex_map()
     agents = []
     for a in raw:
         job = read_json(os.path.join(CLAUDE, "jobs", a["id"], "state.json")) if a.get("id") else None
         pane = find_pane(a, panes)
-        status = None
-        if pane:
-            st = run_json(["rex", "block", "call", "-b", pane["block"], "program_status"]) or {}
-            recs = [r for r in st.get("records") or [] if not r.get("id")]
-            status = recs[0] if recs else None
+        status = pane_status(pane)
 
         said, tokens, model, switch = transcript_facts(transcript_path(a, job))
         bridge = read_json(os.path.join(BRIDGE_DIR, f"{a.get('sessionId')}.json")) or {}
@@ -587,15 +635,7 @@ def collect(my_session, my_window, start_cwd, cache):
             now = one_line(status["msg"])
         elif job and job.get("detail") and group != "idle":
             now = one_line(job["detail"])
-
-        if pane is None:
-            where, where_kind = "no tab", "none"
-        elif pane["window"] == my_window:
-            where, where_kind = "this tab", "tab"
-        elif pane["session"] == my_session:
-            where, where_kind = f"tab {pane['tab']}", "tab"
-        else:
-            where, where_kind = f"{pane['session_label']}:{pane['tab']}", "tab"
+        where, where_kind = where_of(pane, my_session, my_window)
 
         facts = []
         if group == "blocked":
@@ -646,11 +686,242 @@ def collect(my_session, my_window, start_cwd, cache):
             "name": a.get("name") or a.get("id") or "claude", "cwd": a.get("cwd") or HOME,
             "group": group, "model": model_tag(model_id), "pane": pane, "where": where, "where_kind": where_kind,
             "age": age(a.get("startedAt")), "sub": f"{sub} · {short_dir(a.get('cwd'))}", "facts": facts,
-            "lost": False,
+            "lost": False, "provider": "claude",
         })
+    return agents, recent_sessions(start_cwd, {a.get("sessionId") for a in raw}, listed, cache)
+
+
+# ---- Cursor ----
+#
+# `agent persist` runs a Cursor agent in the background, on a tmux server of
+# its own (`tmux -L cursor-agent`). `agent persist list` is the only listing,
+# in plain text; the chats and their transcripts are files under HOME.
+
+
+def parse_persist_list(text):
+    """`agent persist list`'s sessions, as dicts: task, status, session, chat, workspace.
+
+    Each starts at a "Task:" line, the session's pane title, and its fields
+    follow, indented. chat is "" before the chat exists (`Chat ID: -`).
+    """
+    sessions = []
+    for line in text.splitlines():
+        key, sep, value = line.strip().partition(":")
+        if not sep:
+            continue
+        if key == "Task":
+            sessions.append({"task": value.strip(), "chat": ""})
+        elif sessions and key in ("Status", "Session", "Chat ID", "Workspace"):
+            field = "chat" if key == "Chat ID" else key.lower()
+            sessions[-1][field] = "" if value.strip() == "-" else value.strip()
+    return [s for s in sessions if s.get("session")]
+
+
+def cursor_slug(cwd):
+    """The folder name Cursor keeps a working folder's transcripts under."""
+    return re.sub(r"[^A-Za-z0-9]+", "-", cwd or "").strip("-")
+
+
+def cursor_transcript(cwd, chat):
+    return os.path.join(CURSOR_PROJECTS, cursor_slug(cwd), "agent-transcripts", chat, f"{chat}.jsonl")
+
+
+def cursor_meta(cwd, chat):
+    """A chat's meta.json, filed under the md5 of its real working folder; {} when none."""
+    digest = hashlib.md5(os.path.realpath(cwd).encode()).hexdigest()
+    meta = read_json(os.path.join(CURSOR_CHATS, digest, chat, "meta.json"))
+    return meta if isinstance(meta, dict) else {}
+
+
+def cursor_text(row):
+    """A Cursor transcript row's text, one-lined. A message of the person's
+    comes wrapped (<timestamp>, <user_query>): only what they typed is kept."""
+    content = (row.get("message") or {}).get("content") or []
+    text = " ".join(p.get("text") or "" for p in content if isinstance(p, dict) and p.get("type") == "text")
+    if row.get("role") == "user":
+        text = re.sub(r"<timestamp>.*?</timestamp>", "", text, flags=re.S)
+        query = re.search(r"<user_query>(.*?)</user_query>", text, re.S)
+        text = query.group(1) if query else text
+    return one_line(text)
+
+
+def cursor_entry(path, cache):
+    """What a Cursor transcript tells the panel, cached by (path, mtime): first
+    (the first thing typed), asked (the last), said (the last reply)."""
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        return {"first": "", "asked": "", "said": ""}
+    entry = cache.get((path, mtime))
+    if entry is None:
+        for stale in [k for k in cache if k[0] == path]:
+            del cache[stale]
+        entry = {"first": "", "asked": "", "said": ""}
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    text = cursor_text(row) if isinstance(row, dict) else ""
+                    if not text:
+                        continue
+                    if row.get("role") == "user":
+                        entry["first"] = entry["first"] or text
+                        entry["asked"] = text
+                    elif row.get("role") == "assistant":
+                        entry["said"] = text
+        except OSError:
+            pass
+        cache[(path, mtime)] = entry
+    return entry
+
+
+def cursor_group(task, status, held=False):
+    """A Cursor session's group, and what it needs from the person when blocked.
+
+    held: a persistent session with no chat yet, waiting at a prompt before its
+    first turn — the Workspace Trust question. Otherwise its pane title (task)
+    says what it is doing ("Cursor Agent - ⏳ Working", "… - ✅ Ready"), and
+    Rex's program status counts as for Claude.
+    """
+    status = status or {}
+    if held:
+        return "blocked", "Workspace trust"
+    if status.get("state") == "blocked" and status.get("kind"):
+        return "blocked", {"permission": "Your permission", "question": "An answer from you",
+                           "auth": "A sign-in"}.get(status["kind"], "Your reply")
+    return ("working" if "Working" in task else "idle"), None
+
+
+def cursor_recent(start_cwd, live_chats, cache, limit=5):
+    """The start folder's newest Cursor chats that are not running, as panel rows
+    (group "recent"). A chat with no conversation, or a subagent's, is not one to reopen."""
+    folder = os.path.join(CURSOR_CHATS, hashlib.md5(os.path.realpath(start_cwd).encode()).hexdigest())
+    try:
+        chats = os.listdir(folder)
+    except OSError:
+        chats = []
+    found = []
+    for chat in chats:
+        meta = read_json(os.path.join(folder, chat, "meta.json"))
+        if not isinstance(meta, dict) or not meta.get("hasConversation") or meta.get("isSubagent"):
+            continue
+        if chat not in live_chats:
+            found.append((meta.get("updatedAtMs") or meta.get("createdAtMs") or 0, chat, meta))
+    rows = []
+    for when, chat, meta in sorted(found, key=lambda f: f[0], reverse=True)[:limit]:
+        cwd = meta.get("cwd") or start_cwd
+        entry = cursor_entry(cursor_transcript(cwd, chat), cache)
+        facts = [("said", entry["said"])] if entry["said"] else []
+        facts += [("folder", short_dir(cwd)), ("kind", "Cursor chat, not running; Enter reopens it in a new tab")]
+        rows.append({
+            "key": chat, "id": chat, "pid": None, "kind": "recent",
+            "name": one_line(meta.get("title") or "") or entry["first"] or chat[:8], "cwd": cwd,
+            "group": "recent", "model": None, "pane": None, "where": "", "where_kind": "none", "age": age(when),
+            "sub": f"not running · {short_dir(cwd)}", "facts": facts, "lost": False,
+            "provider": "cursor", "at": when,
+        })
+    return rows
+
+
+CHAT_DB = re.compile(r"/([0-9a-f]{32})/([0-9a-f-]{36})/store\.db$")
+
+
+def open_chat(pid):
+    """The chat an interactive Cursor agent is in: (chat id, its meta.json), or (None, {}).
+
+    Its command line does not name one; it keeps the chat's store.db open (one
+    lsof per agent and refresh). A subagent's, open beside it, has no meta.json
+    or says isSubagent; of several left, the one updated last.
+    """
+    _, out = run(["lsof", "-Fn", "-p", str(pid)])
+    chat, meta = None, {}
+    for line in out.splitlines():
+        found = CHAT_DB.search(line) if line.startswith("n" + CURSOR_CHATS + "/") else None
+        if not found:
+            continue
+        info = read_json(os.path.join(CURSOR_CHATS, found.group(1), found.group(2), "meta.json"))
+        if not isinstance(info, dict) or info.get("isSubagent"):
+            continue
+        if chat is None or (info.get("updatedAtMs") or 0) > (meta.get("updatedAtMs") or 0):
+            chat, meta = found.group(2), info
+    return chat, meta
+
+
+def interactive_cursors(panes):
+    """(pane, pid) for each pane running the Cursor CLI in the foreground: not a
+    `persist` attach (listed by persist list) and not its worker-server."""
+    found = []
+    for p in panes:
+        for pid, args in p.get("tree") or []:
+            words = args.split()
+            if words and is_cursor(words[0]) and "persist" not in words and "worker-server" not in words:
+                found.append((p, pid))
+                break
+    return found
+
+
+def cursor_row(key, chat, cwd, task, held, pane, pid, cache, my_session, my_window):
+    """A running Cursor session's row: a persistent one (pid None) or an interactive one."""
+    status = pane_status(pane)
+    group, needs = cursor_group(task, status, held)
+    meta = cursor_meta(cwd, chat) if chat else {}
+    entry = cursor_entry(cursor_transcript(cwd, chat), cache) if chat else {}
+    where, where_kind = where_of(pane, my_session, my_window)
+    now = one_line(status["msg"]) if status and status.get("msg") else ""
+    facts = [("needs", needs, "warn")] if needs else []
+    if now:
+        facts.append(("now", now))
+    if entry.get("asked"):
+        facts.append(("asked", entry["asked"]))
+    if entry.get("said"):
+        facts.append(("said", entry["said"]))
+    kind = "Cursor persistent session" if pid is None else f"Cursor agent in a terminal (pid {pid})"
+    facts += [("title", task), ("kind", kind), ("folder", short_dir(cwd))]
+    sub = {"blocked": "waiting for you", "working": now or "working", "idle": "idle"}[group]
+    return {
+        "key": key, "id": key if pid is None else chat, "chat": chat, "pid": pid,
+        "kind": "background" if pid is None else "interactive",
+        "name": one_line(meta.get("title") or "") or entry.get("first") or key, "cwd": cwd,
+        "group": group, "model": None, "pane": pane, "where": where, "where_kind": where_kind,
+        "age": age(meta.get("createdAtMs")), "sub": f"{sub} · {short_dir(cwd)}", "facts": facts,
+        "lost": False, "provider": "cursor",
+    }
+
+
+def cursor_rows(my_session, my_window, start_cwd, cache, panes):
+    """The running Cursor sessions — persistent ones, and the CLI in a pane's
+    foreground — and the start folder's RECENT chats: (running, recent).
+
+    No persistent ones when the CLI is missing or fails: the other rows do not depend on it.
+    """
+    code, out = run([CURSOR_BIN, "persist", "list"])
+    sessions = parse_persist_list(out) if code == 0 else []
+    agents = [cursor_row(s["session"], s["chat"], s.get("workspace") or HOME, s["task"], not s["chat"],
+                         find_cursor_pane(s["session"], panes), None, cache, my_session, my_window)
+              for s in sessions]
+    live_chats = {s["chat"] for s in sessions}
+    for pane, pid in interactive_cursors(panes):
+        chat, meta = open_chat(pid)
+        title = (run_json(["rex", "block", "call", "-b", pane["block"], "title"]) or {}).get("title") or ""
+        agents.append(cursor_row(chat or f"pid:{pid}", chat, meta.get("cwd") or pane.get("cwd") or HOME,
+                                 title, False, pane, pid, cache, my_session, my_window))
+        live_chats.add(chat)
+    return agents, cursor_recent(start_cwd, live_chats, cache)
+
+
+def collect(my_session, my_window, start_cwd, cache):
+    """Every running session, Claude's and Cursor's, most urgent first, then the
+    start folder's RECENT ones of both, newest first, 5 at most."""
+    panes = rex_map()
+    claude_live, claude_recent = claude_rows(my_session, my_window, start_cwd, cache, panes)
+    cursor_live, cursor_recent = cursor_rows(my_session, my_window, start_cwd, cache, panes)
     order = {"blocked": 0, "working": 1, "idle": 2}
-    agents.sort(key=lambda x: order[x["group"]])
-    return agents + recent_sessions(start_cwd, {a.get("sessionId") for a in raw}, listed, cache)
+    live = sorted(claude_live + cursor_live, key=lambda x: order[x["group"]])
+    recent = sorted(claude_recent + cursor_recent, key=lambda x: x["at"], reverse=True)[:5]
+    return live + recent
 
 
 # --------------------------------------------------------------------------
@@ -730,6 +1001,14 @@ ATTACH = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --attach "$1"; 
 RESUME = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --resume "$1"; '
           '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session --resume %s ended at once. '
           'Press Enter to close this tab. " "$1"; read -r _; }')
+# The same two for Cursor: a persistent session attached, and a chat that is
+# not running resumed in the foreground, both by cursor-bg-session.
+CURSOR_ATTACH = ('start=$(date +%s); ~/.local/libexec/cursor-bg-session --attach "$1"; '
+                 '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ncursor-bg-session --attach %s ended at once. '
+                 'Press Enter to close this tab. " "$1"; read -r _; }')
+CURSOR_RESUME = ('start=$(date +%s); ~/.local/libexec/cursor-bg-session --resume "$1"; '
+                 '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ncursor-bg-session --resume %s ended at once. '
+                 'Press Enter to close this tab. " "$1"; read -r _; }')
 
 
 def open_agent(agent, my_session):
@@ -745,9 +1024,13 @@ def open_agent(agent, my_session):
         mux('_mux_rx_show_window "$1" "$2"', pane["session"], pane["window"])
         return None
     recent = agent["kind"] == "recent"
-    code, _ = mux('mux::new_tab --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "$5"',
-                  my_session, agent["name"][:60], agent["cwd"], RESUME if recent else ATTACH,
-                  agent["key"] if recent else agent["id"])
+    if agent["provider"] == "cursor":
+        script = CURSOR_RESUME if recent else CURSOR_ATTACH
+    else:
+        script = RESUME if recent else ATTACH
+    # --interactive: the tab has what ~/.zshrc sets up (the theme, mise's PATH), as a pane opened by hand does.
+    code, _ = mux('mux::new_tab --interactive --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "$5"',
+                  my_session, agent["name"][:60], agent["cwd"], script, agent["key"] if recent else agent["id"])
     return None if code == 0 else "Rex could not open a tab"
 
 
@@ -758,7 +1041,7 @@ def open_detached(agent, my_session):
     pane lives as long as its process does. The worker is this script again,
     in a session of its own so the closing pane does not take it along.
     """
-    wanted = {k: agent.get(k) for k in ("id", "key", "pid", "kind", "name", "cwd", "pane", "lost")}
+    wanted = {k: agent.get(k) for k in ("id", "key", "pid", "kind", "name", "cwd", "pane", "lost", "provider")}
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "--open", json.dumps(wanted), my_session],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
@@ -960,6 +1243,15 @@ def set_model(agent, family):
 
 
 def kill_agent(agent):
+    if agent["provider"] == "cursor" and agent["kind"] == "interactive":
+        try:
+            os.kill(agent["pid"], signal.SIGTERM)
+            return "Stopped; its chat is kept"
+        except OSError as e:
+            return f"Could not stop it: {e.strerror}"
+    if agent["provider"] == "cursor":
+        code, _ = run([CURSOR_BIN, "persist", "stop", agent["id"]], timeout=20)
+        return "Stopped; its chat is kept" if code == 0 else "cursor-agent persist stop failed"
     if agent["kind"] == "recent":
         # Not running: nothing to stop, only an entry to take off the list.
         code, _ = run(["claude", "rm", agent["id"]], timeout=20)
@@ -977,19 +1269,21 @@ def kill_agent(agent):
 
 
 NEW_MODELS = ("default",) + MODEL_CHOICES  # "default": no --model, the account's own
+PROVIDERS = ("claude", "cursor")  # the first is the default
 
 
 def new_agent_form(cwd):
-    """The N dialog's fields, as troupe form's JSON spec: where, on what, to do what."""
+    """The N dialog's fields, as troupe form's JSON spec: where, which agent, on what, to do what."""
     return [
         {"type": "line", "key": "cwd", "prompt": "Folder", "value": short_dir(cwd)},
+        {"type": "choose", "key": "provider", "prompt": "Agent", "options": list(PROVIDERS)},
         {"type": "choose", "key": "model", "prompt": "Model", "options": list(NEW_MODELS)},
         {"type": "text", "key": "prompt", "prompt": "Prompt (empty starts it idle)", "height": 6},
     ]
 
 
 def parse_new_agent(out):
-    """The N dialog's JSON answer as ({cwd, model, prompt}, None), or (None, why not)."""
+    """The N dialog's JSON answer as ({cwd, provider, model, prompt}, None), or (None, why not)."""
     try:
         answer = json.loads(out)
     except ValueError:
@@ -1001,7 +1295,8 @@ def parse_new_agent(out):
     if not os.path.isdir(cwd):
         return None, f"No such folder: {folder}"
     model = answer.get("model") or "default"
-    return {"cwd": cwd, "model": None if model == "default" else model,
+    provider = answer.get("provider") if answer.get("provider") in PROVIDERS else PROVIDERS[0]
+    return {"cwd": cwd, "provider": provider, "model": None if model == "default" else model,
             "prompt": str(answer.get("prompt") or "")}, None
 
 
@@ -1019,14 +1314,21 @@ def new_agent_argv(prompt, model):
 START = ('start=$(date +%s); ~/.local/libexec/claude-bg-session "$@"; '
          '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session ended at once. '
          'Press Enter to close this tab. "; read -r _; }')
+# A new Cursor agent: `agent persist`, attached in this tab, by cursor-bg-session.
+# Never with --trust: the Workspace Trust question is the person's to answer.
+CURSOR_START = ('start=$(date +%s); ~/.local/libexec/cursor-bg-session "$@"; '
+                '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ncursor-bg-session ended at once. '
+                'Press Enter to close this tab. "; read -r _; }')
 
 
 def new_agent(wanted, my_session):
     """Start the agent the N form describes in a tab of its own, attached.
     Returns an error message or None."""
-    args = new_agent_argv(wanted["prompt"], wanted["model"])[2:]  # claude-bg-session adds claude --bg
-    code, _ = mux('mux::new_tab --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "${@:5}"',
-                  my_session, "claude", wanted["cwd"], START, *args)
+    # The wrapper adds `claude --bg` or `agent persist`; the rest is the same.
+    args = new_agent_argv(wanted["prompt"], wanted["model"])[2:]
+    script = CURSOR_START if wanted["provider"] == "cursor" else START
+    code, _ = mux('mux::new_tab --interactive --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "${@:5}"',
+                  my_session, wanted["provider"], wanted["cwd"], script, *args)
     return None if code == 0 else "Rex could not open a tab"
 
 
@@ -1124,6 +1426,8 @@ def model_chooser(chosen):
     return segs
 
 
+# Before each row's name: the font's fa-claude and usr-cursor-ai glyphs (as ai-commit's harness picker).
+PROVIDER_TAG = {"claude": "\U0010E861 ", "cursor": "\U0010FB00 "}
 GLYPH = {"blocked": ("▲", "blocked"), "working": ("●", "working"), "idle": ("○", "dim"), "recent": ("○", "dim")}
 GROUP_TITLE = {"blocked": "NEEDS YOU", "working": "WORKING", "idle": "IDLE", "recent": "RECENT"}
 NBSP = " "
@@ -1350,13 +1654,14 @@ class Panel:
             chevron = "▾" if is_open else "▸"
             where_style = "accent" if a["where_kind"] == "tab" else "dim"
             tag, tag_cells = pill(a["model"])
+            who = PROVIDER_TAG[a["provider"]]
             if inner < 52:
                 # Narrow panel: the first line is the name and the model pill.
-                name_room = max(4, inner - 6 - (tag_cells + 1 if tag else 0))
+                name_room = max(4, inner - 6 - text_width(who) - (tag_cells + 1 if tag else 0))
                 name = clip(a["name"], name_room)
                 pad = " " * (name_room - text_width(name))
                 lines.append(paint(
-                    [("text", " "), (colour, glyph), ("text", " "), ("bold", name + pad)]
+                    [("text", " "), (colour, glyph), ("text", " "), ("dim", who), ("bold", name + pad)]
                     + ([("text", " ")] + tag if tag else []) + [("dim", f" {chevron} ")],
                     width, row_bg))
                 lines.append(paint([
@@ -1364,11 +1669,11 @@ class Panel:
                 ], width, row_bg))
             else:
                 tail = f" {a['where']}  {a['age']:>3} {chevron} "
-                name_room = max(4, inner - 3 - text_width(tail) - (tag_cells + 1 if tag else 0))
+                name_room = max(4, inner - 3 - text_width(who) - text_width(tail) - (tag_cells + 1 if tag else 0))
                 name = clip(a["name"], name_room)
                 pad = " " * (name_room - text_width(name))
                 lines.append(paint(
-                    [("text", " "), (colour, glyph), ("text", " "), ("bold", name + pad)]
+                    [("text", " "), (colour, glyph), ("text", " "), ("dim", who), ("bold", name + pad)]
                     + ([("text", " ")] + tag if tag else [])
                     + [(where_style, f" {a['where']}"), ("dim", f"  {a['age']:>3} {chevron} ")],
                     width, row_bg))
@@ -1607,6 +1912,10 @@ class Panel:
                 open_detached(a, self.my_session)
                 return True
             self.say(error)
+        elif key in ("r", "m") and a["provider"] == "cursor":
+            self.say("Not supported for Cursor sessions")
+        elif key == "ctrl+x" and a["provider"] == "cursor" and a["kind"] == "recent":
+            self.say("Not running; a Cursor chat is kept, not removed")
         elif key in ("r", "m") and a["kind"] == "recent":
             self.say("Not running; open it first")
         elif key == "r":

@@ -1,0 +1,1 @@
+Started persistent session cursor-cursor-persist-probe-b79188b078-1-532758. Use /detach to leave it running; reconnect with agent persist list.

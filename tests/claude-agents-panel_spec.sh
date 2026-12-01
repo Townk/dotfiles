@@ -12,6 +12,7 @@
 # the viewers' spec does.
 
 PANEL="$SHELLSPEC_PROJECT_ROOT/home/dot_local/libexec/executable_claude-agents-panel"
+FIX="$SHELLSPEC_PROJECT_ROOT/tests/fixtures/cursor-agents"
 
 # Run Python with the panel loaded as `panel`.
 panel_py() {
@@ -26,13 +27,15 @@ _loader.exec_module(panel)
 
 Describe 'claude-agents-panel'
   setup() {
-    export PANEL
+    export PANEL FIX
     export THEME_PYLIB_DIR="$SHELLSPEC_PROJECT_ROOT/home/dot_local/lib"
     # No __pycache__ in the source tree: chezmoi deploys from disk.
     export PYTHONDONTWRITEBYTECODE=1
     export HOME="$SHELLSPEC_TMPBASE/panel-home"
     mkdir -p "$HOME"
     unset THEME_PALETTE_JSON XDG_CACHE_HOME XDG_CONFIG_HOME
+    # Never the real Cursor CLI: an example that wants one stubs it here.
+    export CURSOR_BIN="$SHELLSPEC_TMPBASE/no-cursor-agent"
   }
   BeforeEach setup
 
@@ -236,7 +239,7 @@ claude-bg-session --attach 6267c13d ended at once. Press Enter to close this tab
       export MUX_LIB=$SANDBOX CALLS=$SANDBOX/calls
       printf '%s\n' 'mux::new_tab() { print -r -- "$@" >>"$CALLS"; }' >"$MUX_LIB/mux.zsh"
       panel_py 'row = {"key": "k1", "id": "6267c13d", "pid": 42, "kind": "background", "name": "idle one",
-       "cwd": "/w/c", "pane": None, "lost": False}
+       "cwd": "/w/c", "pane": None, "lost": False, "provider": "claude"}
 print(panel.open_refusal(row), panel.open_agent(row, "S1"))
 words = open(os.environ["CALLS"]).read().rstrip("\n").split(" -- ")
 print(words[0])
@@ -244,7 +247,7 @@ print(words[1] == "sh -c " + panel.ATTACH + " sh 6267c13d", "claude-bg-session -
     }
     When call opened
     The output should equal "None None
---session S1 --name idle one --cwd /w/c
+--interactive --session S1 --name idle one --cwd /w/c
 True True"
   End
 
@@ -270,7 +273,7 @@ p = panel.Panel.__new__(panel.Panel)
 p.mode, p.start_cwd, p.message, p.message_until = "list", os.environ["HOME"], "", 0
 p.dirty, p.lock, p.expanded = threading.Event(), threading.Lock(), set()
 agent = {"key": "k1", "id": "fb9b9985", "pid": 42, "kind": "background", "name": "old name",
-         "group": "idle", "pane": None, "lost": False}
+         "group": "idle", "pane": None, "lost": False, "provider": "claude"}
 p.agents, p.selected_key = [agent], "k1"
 asked, did = [], []
 def answer(code, out):
@@ -314,29 +317,31 @@ print(lines[0], "|", lines[2][:3], "|", lines[3], "|", drawn in raw, T["rule"] <
   End
 
   Describe 'asking through troupe dialogs'
-    It 'offers a new agent the start folder, the five model choices and an empty prompt'
+    It 'offers a new agent the start folder, claude or cursor, the five model choices and an empty prompt'
       form() {
         # panel.HOME, not HOME=: a mise shim starting python3 under a fake
         # HOME warns on stderr where it cannot write its cache.
         panel_py 'panel.HOME = "/Users/x"
 fields = panel.new_agent_form("/Users/x/p")
 print([(f["type"], f["key"]) for f in fields])
-print(fields[0]["value"], fields[1]["options"], fields[2]["height"])'
+print(fields[0]["value"], fields[1]["options"], fields[2]["options"], fields[3]["height"])'
       }
       When call form
-      The output should equal "[('line', 'cwd'), ('choose', 'model'), ('text', 'prompt')]
-~/p ['default', 'fable', 'opus', 'sonnet', 'haiku'] 6"
+      The output should equal "[('line', 'cwd'), ('choose', 'provider'), ('choose', 'model'), ('text', 'prompt')]
+~/p ['claude', 'cursor'] ['default', 'fable', 'opus', 'sonnet', 'haiku'] 6"
     End
 
-    It 'reads the form answer: ~ expanded, default as no model, the prompt kept whole'
+    It 'reads the form answer: ~ expanded, claude by default, default as no model, the prompt kept whole'
       parsed() {
         panel_py 'got, error = panel.parse_new_agent(json.dumps({"cwd": "~", "model": "default", "prompt": "a \"b\"\nc"}))
-print(got["cwd"] == os.path.abspath(os.environ["HOME"]), got["model"], repr(got["prompt"]), error)
-print(panel.new_agent_argv(got["prompt"], got["model"]))'
+print(got["cwd"] == os.path.abspath(os.environ["HOME"]), got["provider"], got["model"], repr(got["prompt"]), error)
+print(panel.new_agent_argv(got["prompt"], got["model"]))
+print(panel.parse_new_agent(json.dumps({"cwd": "~", "provider": "cursor"}))[0]["provider"])'
       }
       When call parsed
-      The output should equal "True None 'a \"b\"\\nc' None
-['claude', '--bg', '--', 'a \"b\"\\nc']"
+      The output should equal "True claude None 'a \"b\"\\nc' None
+['claude', '--bg', '--', 'a \"b\"\\nc']
+cursor"
     End
 
     It 'refuses a folder that does not exist'
@@ -398,7 +403,7 @@ True"
       started() {
         panel_py "$PANEL_HARNESS"'answer(0, json.dumps({"cwd": "~", "model": "sonnet", "prompt": "go"}))
 p.on_key("n"); settle()
-wanted = {"cwd": os.path.abspath(os.environ["HOME"]), "model": "sonnet", "prompt": "go"}
+wanted = {"cwd": os.path.abspath(os.environ["HOME"]), "provider": "claude", "model": "sonnet", "prompt": "go"}
 print(did == [("new", wanted, "session:me")], p.mode, p.leaving)'
       }
       When call started
@@ -418,16 +423,33 @@ p.on_key("n"); settle(); print(p.leaving)'
       tab() {
         panel_py 'calls = []
 panel.mux = lambda snippet, *args, **kw: calls.append((snippet, args)) or (0, "")
-print(panel.new_agent({"cwd": "/w", "model": "opus", "prompt": "-v broke"}, "session:me"))
+print(panel.new_agent({"cwd": "/w", "provider": "claude", "model": "opus", "prompt": "-v broke"}, "session:me"))
 snippet, args = calls[0]
-print(snippet.startswith("mux::new_tab --session"), args[0], args[2], "claude-bg-session \"$@\"" in args[3], args[4:])
+print(snippet.startswith("mux::new_tab --interactive --session"), args[0], args[1], args[2], "claude-bg-session \"$@\"" in args[3], args[4:])
 panel.mux = lambda snippet, *args, **kw: (1, "")
-print(panel.new_agent({"cwd": "/w", "model": None, "prompt": ""}, "session:me"))'
+print(panel.new_agent({"cwd": "/w", "provider": "claude", "model": None, "prompt": ""}, "session:me"))'
       }
       When call tab
       The output should equal "None
-True session:me /w True ('--model', 'opus', '--', '-v broke')
+True session:me claude /w True ('--model', 'opus', '--', '-v broke')
 Rex could not open a tab"
+    End
+
+    # The Workspace Trust question is a security gate: the panel never answers
+    # it for the person with --trust.
+    It 'starts a new Cursor agent with cursor-bg-session, in the folder and on the model asked for, never trusted'
+      tab() {
+        panel_py 'calls = []
+panel.mux = lambda snippet, *args, **kw: calls.append((snippet, args)) or (0, "")
+print(panel.new_agent({"cwd": "/w", "provider": "cursor", "model": "sonnet", "prompt": "go"}, "session:me"))
+snippet, args = calls[0]
+print(args[1], args[2], args[3] == panel.CURSOR_START, "cursor-bg-session \"$@\"" in args[3], args[4:])
+print("--trust" in " ".join(args) + panel.CURSOR_START)'
+      }
+      When call tab
+      The output should equal "None
+cursor /w True True ('--model', 'sonnet', '--', 'go')
+False"
     End
 
     It 'renames through a line float that holds the current name'
@@ -758,7 +780,7 @@ Nothing to reopen; 󰘴 X removes it"
     It 'refuses Enter on a stopped session with nothing to reopen, and removes it after a confirm'
       lost_keys() {
         panel_py "$PANEL_HARNESS"'row = {"key": "s7", "id": "lost7", "pid": None, "kind": "recent", "name": "stopped early",
-       "group": "recent", "pane": None, "lost": True, "model": None}
+       "group": "recent", "pane": None, "lost": True, "model": None, "provider": "claude"}
 p.agents, p.selected_key = [row], "s7"
 answer(0, "yes")
 print(p.on_key("enter"), p.message)
@@ -777,14 +799,14 @@ p = panel.Panel.__new__(panel.Panel)
 p.loaded, p.expanded, p.selected_key = True, set(), "s1"
 p.agents = [{"key": "s1", "id": None, "pid": None, "kind": "recent", "name": "fix the build", "group": "recent",
              "pane": None, "where": "", "where_kind": "none", "age": "2h", "model": None,
-             "sub": "not running · /w", "facts": [], "lost": False}]
+             "sub": "not running · /w", "facts": [], "lost": False, "provider": "claude"}]
 lines, at, height = p.body_lines(70)
-text = [" ".join(re.sub(r"\x1b\[[0-9;]*m", "", line).split()) for line in lines]
+text = [" ".join(re.sub(r"\x1b\[[0-9;]*m", "", line).split()).replace("\U0010E861", "<claude>") for line in lines]
 print([t for t in text if t])
-print(text[at].startswith("○ fix the build"), height)'
+print(text[at].startswith("○ <claude> fix the build"), height)'
       }
       When call empty
-      The output should equal "['No agents running', 'Any claude you start in a tab shows up here.', 'N starts a background agent', 'RECENT', '○ fix the build 2h ▸', 'not running · /w']
+      The output should equal "['No agents running', 'Any claude you start in a tab shows up here.', 'N starts a background agent', 'RECENT', '○ <claude> fix the build 2h ▸', 'not running · /w']
 True 2"
     End
 
@@ -824,7 +846,7 @@ claude-bg-session --resume 6bd6b5d0 ended at once. Press Enter to close this tab
         export MUX_LIB=$SANDBOX CALLS=$SANDBOX/calls
         printf '%s\n' 'mux::new_tab() { print -r -- "$@" >>"$CALLS"; }' >"$MUX_LIB/mux.zsh"
         panel_py 'row = {"key": "6bd6b5d0-uuid", "id": None, "pid": None, "kind": "recent", "name": "fix the build",
-       "cwd": "/w/c", "pane": None, "lost": False}
+       "cwd": "/w/c", "pane": None, "lost": False, "provider": "claude"}
 print(panel.open_refusal(row), panel.open_agent(row, "S1"))
 words = open(os.environ["CALLS"]).read().rstrip("\n").split(" -- ")
 print(words[0])
@@ -832,14 +854,14 @@ print(words[1] == "sh -c " + panel.RESUME + " sh 6bd6b5d0-uuid")'
       }
       When call opened
       The output should equal "None None
---session S1 --name fix the build --cwd /w/c
+--interactive --session S1 --name fix the build --cwd /w/c
 True"
     End
 
     It 'answers R and M on a recent row with a word, and removes only a listed one, after a confirm'
       keyed() {
         panel_py "$PANEL_HARNESS"'recent = {"key": "s1", "id": None, "pid": None, "kind": "recent", "name": "fix the build",
-          "group": "recent", "pane": None, "lost": False, "model": None}
+          "group": "recent", "pane": None, "lost": False, "model": None, "provider": "claude"}
 p.agents, p.selected_key = [recent], "s1"
 answer(0, "yes")
 for k in ("r", "m", "ctrl+x"):
@@ -862,7 +884,7 @@ True ('Remove “fix the build” from the list?',) [('kill', 'abc12345')] kille
         spec_sandbox
         spec_stub "$SANDBOX" claude 'exit 0'
         spec_path_prepend "$SANDBOX"
-        panel_py 'print(panel.kill_agent({"kind": "recent", "id": "abc12345", "pid": None}))'
+        panel_py 'print(panel.kill_agent({"kind": "recent", "id": "abc12345", "pid": None, "provider": "claude"}))'
         spec_stub_calls "$SANDBOX" claude
       }
       When call removed
@@ -983,6 +1005,412 @@ start(); p.on_key("s"); print(picked, p.mode)'
       chooser() { panel_py 'print(" ".join(f"{style}={text.strip()}" for style, text in panel.model_chooser(1) if text.strip() and not style.startswith("cap-")))'; }
       When call chooser
       The output should equal "link=Model: tier-top=1 fable pill-high=2 opus tier-mid=3 sonnet tier-light=4 haiku"
+    End
+  End
+
+  # Cursor agents under `agent persist`, read from the captured fixtures
+  # (tests/fixtures/cursor-agents). `agent persist list` is answered by a fake
+  # panel.run, or by a stub behind CURSOR_BIN; the chats and transcripts are
+  # written under the fake HOME where Cursor keeps them.
+  Describe 'Cursor agents'
+    # A HOME of its own for each example: the chats one writes are not the next one's.
+    cursor_home() {
+      spec_sandbox cursor-home
+      export HOME="$SANDBOX"
+    }
+    BeforeEach cursor_home
+
+    CURSOR_HARNESS='import hashlib, shutil, tempfile, threading, time
+FIX = os.environ["FIX"]
+WS = "/private/tmp/cursor-persist-probe"
+CHAT = "acf1eadc-8a64-4501-85a5-f4fcf14a0735"
+SESSION = "cursor-cursor-persist-probe-b79188b078-1-532758"
+read = lambda name: open(os.path.join(FIX, name)).read()
+def listing(name):
+    panel.run = lambda argv, **kw: (0, read(name)) if argv[1:] == ["persist", "list"] else (1, "")
+def transcript(cwd, chat, fixture):
+    path = panel.cursor_transcript(cwd, chat)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    shutil.copy(os.path.join(FIX, fixture), path)
+    return path
+def meta(cwd, chat, **kw):
+    d = os.path.join(panel.CURSOR_CHATS, hashlib.md5(os.path.realpath(cwd).encode()).hexdigest(), chat)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "meta.json"), "w") as f:
+        json.dump(dict(json.loads(read("chat-meta.json")), cwd=cwd, **kw), f)
+panel.run_json = lambda argv, timeout=8: None
+'
+
+    It 'reads agent persist list: none, ready, working, and held at the Workspace Trust question'
+      listed() {
+        panel_py "$CURSOR_HARNESS"'print(panel.parse_persist_list(read("persist-list-empty.txt")))
+for name in ("persist-list-ready.txt", "persist-list-working.txt", "persist-list-trust-blocked.txt"):
+    s = panel.parse_persist_list(read(name))[0]
+    print(s["session"][-6:], repr(s["chat"][:8]), s["workspace"], s["status"], panel.cursor_group(s["task"], None, not s["chat"]))
+s = panel.parse_persist_list(read("persist-list-ready.txt"))[0]
+print(panel.cursor_group(s["task"], {"state": "blocked", "kind": "permission"}), panel.cursor_group(s["task"], {"state": "blocked"}))'
+      }
+      When call listed
+      The output should equal "[]
+532758 'acf1eadc' /private/tmp/cursor-persist-probe Detached (running in background) ('idle', None)
+532758 'acf1eadc' /private/tmp/cursor-persist-probe Detached (running in background) ('working', None)
+18a12d '' /private/tmp/cursor-persist-probe Detached (running in background) ('blocked', 'Workspace trust')
+('blocked', 'Your permission') ('idle', None)"
+    End
+
+    It 'reads a transcript under the folder slug: what was typed, unwrapped, and the last reply'
+      facts() {
+        panel_py "$CURSOR_HARNESS"'print(panel.cursor_slug(WS), panel.cursor_slug("/Users/u/.config/rex"), panel.cursor_slug("/w/robot.car_x"))
+path = transcript(WS, CHAT, "transcript-success.jsonl")
+print(path == os.path.join(os.environ["HOME"], ".cursor", "projects", "private-tmp-cursor-persist-probe",
+                           "agent-transcripts", CHAT, CHAT + ".jsonl"))
+print(panel.cursor_entry(path, {}))
+with open(path, "a") as f:
+    f.write(json.dumps({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Shell"}]}}) + "\n")
+print(panel.cursor_entry(path, {})["said"])
+print(panel.cursor_entry(transcript("/w/a", CHAT, "transcript-aborted.jsonl"), {}))'
+      }
+      When call facts
+      The output should equal "private-tmp-cursor-persist-probe Users-u-config-rex w-robot-car-x
+True
+{'first': 'Reply with the single word OK and nothing else.', 'asked': 'Reply with the single word OK and nothing else.', 'said': 'OK'}
+OK
+{'first': '', 'asked': '', 'said': ''}"
+    End
+
+    It 'takes the Cursor CLI by its name or its versions folder, and finds the pane attached to a session'
+      found() {
+        panel_py 'print([panel.is_cursor(w) for w in ("agent", "/u/.local/bin/cursor-agent",
+       "/u/.local/share/cursor-agent/versions/v/node", "node", "claude")])
+panes = [{"block": "b1", "tree": [(1, "/u/node /u/.local/share/cursor-agent/versions/v/index.js persist attach s1")]},
+         {"block": "b2", "tree": [(2, "/x/other persist attach s2")]},
+         {"block": "b3", "tree": [(3, "zsh cursor-bg-session --attach s3"), (4, "agent persist attach '"'"'s3'"'"'")]}]
+print([(panel.find_cursor_pane(s, panes) or {}).get("block") for s in ("s1", "s2", "s3", "s4")])'
+      }
+      When call found
+      The output should equal "[True, True, True, False, False]
+['b1', None, 'b3', None]"
+    End
+
+    It 'lists a running session with its pane, its chat title or first prompt, and no model'
+      rows() {
+        panel_py "$CURSOR_HARNESS"'listing("persist-list-ready.txt")
+transcript(WS, CHAT, "transcript-success.jsonl")
+attach = "/u/.local/bin/agent --use-system-ca /u/.local/share/cursor-agent/versions/v/index.js persist attach " + SESSION
+panes = [{"block": "b1", "window": "w1", "session": "S", "session_label": "main", "tab": 2, "pid": 5,
+          "tree": [(5, "zsh /u/.local/libexec/cursor-bg-session --attach " + SESSION), (6, attach)]}]
+live, recent = panel.cursor_rows("S", "w0", "/w/none", {}, panes)
+r = live[0]
+print(r["provider"], r["group"], r["kind"], r["key"] == r["id"] == SESSION, r["chat"] == CHAT, r["model"],
+      r["where"], r["pane"]["block"], r["sub"], recent)
+print(r["name"])
+print(r["facts"])
+meta(WS, CHAT, title="Probe chat")
+print(panel.cursor_rows("S", "w0", "/w/none", {}, panes)[0][0]["name"])'
+      }
+      When call rows
+      The output should equal "cursor idle background True True None tab 2 b1 idle · /private/tmp/cursor-persist-probe []
+Reply with the single word OK and nothing else.
+[('asked', 'Reply with the single word OK and nothing else.'), ('said', 'OK'), ('title', 'Cursor Agent - ✅ Ready'), ('kind', 'Cursor persistent session'), ('folder', '/private/tmp/cursor-persist-probe')]
+Probe chat"
+    End
+
+    # An interactive agent (`agent` in a pane, not `persist`) names no chat on
+    # its command line: the chat is the one whose store.db it holds open.
+    It 'finds the chat an interactive agent has open, passing over subagent chats'
+      chat() {
+        panel_py "$CURSOR_HARNESS"'d = os.path.join(panel.CURSOR_CHATS, hashlib.md5(WS.encode()).hexdigest())
+db = lambda c: "n" + os.path.join(d, c, "store.db")
+meta(WS, CHAT, updatedAtMs=2)
+meta(WS, "c-older", updatedAtMs=1)
+meta(WS, "c-sub", updatedAtMs=9, isSubagent=True)
+ran = []
+out = "\n".join(["p75813", "fcwd", "n/Users/u/x", db("cb4c350c-0000-4000-8000-000000000000"), db(CHAT) + "-wal",
+                 db("c-sub"), db("c-older"), db(CHAT)])
+panel.run = lambda argv, **kw: ran.append(argv) or (0, out)
+c, m = panel.open_chat(75813)
+print(c == CHAT, m["updatedAtMs"], ran)
+panel.run = lambda argv, **kw: (1, "")
+print(panel.open_chat(1))'
+      }
+      When call chat
+      The output should equal "True 2 [['lsof', '-Fn', '-p', '75813']]
+(None, {})"
+    End
+
+    It 'lists an interactive agent in a pane as running, grouped by its title, and not under RECENT'
+      live() {
+        panel_py "$CURSOR_HARNESS"'listing("persist-list-empty.txt")
+start = "/w/live"
+now = time.time() * 1000
+meta(start, CHAT, updatedAtMs=now - 5_000, title="Live chat")
+meta(start, "%08d-0000-4000-8000-%012d" % (2, 2), updatedAtMs=now - 60_000, title="Old chat")
+transcript(start, CHAT, "transcript-success.jsonl")
+d = os.path.join(panel.CURSOR_CHATS, hashlib.md5(start.encode()).hexdigest())
+node = "/u/.local/bin/agent --disable-sigusr1 --use-system-ca /u/.local/share/cursor-agent/versions/v/index.js"
+panes = [{"block": "b1", "window": "w1", "session": "S", "session_label": "main", "tab": 3, "pid": 75813, "cwd": start,
+          "tree": [(75813, node), (75900, node + " worker-server"), (75950, "/u/.local/bin/zsh -c snap")]},
+         {"block": "b2", "window": "w2", "session": "S", "session_label": "main", "tab": 4, "pid": 7,
+          "tree": [(7, "agent persist attach s1")]}]
+title = {"title": "Cursor Agent - ⏳ Working .··"}
+status = {}
+panel.run_json = lambda argv, timeout=8: title if argv[-1] == "title" else status
+panel.run = lambda argv, **kw: ((0, "n" + os.path.join(d, CHAT, "store.db")) if argv[0] == "lsof"
+                                else (0, "") if argv[1:] == ["persist", "list"] else (1, ""))
+live, recent = panel.cursor_rows("S", "w0", start, {}, panes)
+r = live[0]
+print(len(live), r["provider"], r["kind"], r["group"], r["pid"], r["pane"]["block"], r["where"], r["id"] == r["key"] == r["chat"] == CHAT,
+      r["cwd"], r["name"], r["facts"][-2])
+print([x["name"] for x in recent])
+print(panel.open_refusal(r))
+title = {"title": "Cursor Agent - ✅ Ready"}
+print(panel.cursor_rows("S", "w0", start, {}, panes)[0][0]["group"])
+status = {"records": [{"state": "blocked", "kind": "permission"}]}
+print(panel.cursor_rows("S", "w0", start, {}, panes)[0][0]["facts"][0])'
+      }
+      When call live
+      The output should equal "1 cursor interactive working 75813 b1 tab 3 True /w/live Live chat ('kind', 'Cursor agent in a terminal (pid 75813)')
+['Old chat']
+None
+idle
+('needs', 'Your permission', 'warn')"
+    End
+
+    It 'stops an interactive agent with SIGTERM to its pid, not agent persist stop'
+      termed() {
+        panel_py 'import subprocess
+ran = []
+panel.run = lambda argv, **kw: ran.append(argv) or (0, "")
+child = subprocess.Popen(["sleep", "30"])
+print(panel.kill_agent({"provider": "cursor", "kind": "interactive", "id": "c1", "pid": child.pid}))
+print(child.wait(5), ran)'
+      }
+      When call termed
+      The output should equal "Stopped; its chat is kept
+-15 []"
+    End
+
+    It 'files a session held at the Workspace Trust question under NEEDS YOU, saying so'
+      blocked() {
+        panel_py "$CURSOR_HARNESS"'listing("persist-list-trust-blocked.txt")
+r = panel.cursor_rows("", "", "/w/none", {}, [])[0][0]
+print(r["group"], r["name"][-6:], r["where"], r["sub"], r["facts"][0])'
+      }
+      When call blocked
+      The output should equal "blocked 18a12d no tab waiting for you · /private/tmp/cursor-persist-probe ('needs', 'Workspace trust', 'warn')"
+    End
+
+    It 'asks the CLI behind CURSOR_BIN, and has no Cursor rows when it is missing or fails'
+      seam() {
+        panel_py 'print(panel.cursor_rows("", "", "/w/none", {}, []))'
+        spec_sandbox
+        spec_stub "$SANDBOX" agent 'cat "$FIX/persist-list-ready.txt"'
+        CURSOR_BIN="$SANDBOX/agent" panel_py 'print([r["key"] for r in panel.cursor_rows("", "", "/w/none", {}, [])[0]])'
+        spec_stub_calls "$SANDBOX" agent
+        spec_stub "$SANDBOX" agent 'echo "1 persistent session:"' 'exit 1'
+        CURSOR_BIN="$SANDBOX/agent" panel_py 'print(panel.cursor_rows("", "", "/w/none", {}, []))'
+      }
+      When call seam
+      The output should equal "([], [])
+['cursor-cursor-persist-probe-b79188b078-1-532758']
+persist list
+([], [])"
+    End
+
+    # `agent` is the same CLI under its short name, and `cursor` is the GUI
+    # app's launcher: with no CURSOR_BIN, only `cursor-agent` may run. The
+    # example stops before running anything unless PATH finds its stub first.
+    It 'runs cursor-agent when CURSOR_BIN is unset, never agent or the cursor GUI launcher'
+      defaults() {
+        spec_sandbox
+        spec_stub "$SANDBOX" cursor-agent 'cat "$FIX/persist-list-ready.txt"'
+        spec_stub "$SANDBOX" agent
+        spec_stub "$SANDBOX" cursor
+        spec_path_prepend "$SANDBOX"
+        export SANDBOX
+        unset CURSOR_BIN
+        panel_py 'import shutil
+assert shutil.which("cursor-agent") == os.path.join(os.environ["SANDBOX"], "cursor-agent"), "not the stub"
+print(panel.CURSOR_BIN, len(panel.cursor_rows("", "", "/w/none", {}, [])[0]),
+      panel.kill_agent({"provider": "cursor", "kind": "background", "id": "s1", "pid": None}))'
+        spec_stub_calls "$SANDBOX" cursor-agent
+        spec_stub_calls "$SANDBOX" agent
+        spec_stub_calls "$SANDBOX" cursor
+      }
+      When call defaults
+      The output should equal "cursor-agent 1 Stopped; its chat is kept
+persist list
+persist stop s1"
+    End
+
+    # A chat is filed under the md5 of its REAL folder: /tmp/x is under the
+    # md5 of /private/tmp/x. The temp folder here is reached through a symlink.
+    It 'lists the start folder chats that are not running, newest first, titled by meta or first prompt'
+      recents() {
+        panel_py "$CURSOR_HARNESS"'start = os.path.join(tempfile.mkdtemp(), "ws")
+os.makedirs(start)
+os.symlink(start, start + "-link")
+real = os.path.realpath(start)
+now = time.time() * 1000
+chat = lambda n: "%08d-0000-4000-8000-%012d" % (n, n)
+meta(real, chat(1), updatedAtMs=now - 60_000, title="Titled chat")
+meta(real, chat(2), updatedAtMs=now - 120_000)
+transcript(real, chat(2), "transcript-success.jsonl")
+meta(real, chat(3), updatedAtMs=now - 10_000, hasConversation=False)
+meta(real, chat(4), updatedAtMs=now - 10_000, isSubagent=True)
+meta(real, chat(5), updatedAtMs=now - 10_000, title="Running now")
+meta(real, chat(6), updatedAtMs=now - 900_000)
+rows = panel.cursor_recent(start + "-link", {chat(5)}, {})
+print([r["name"] for r in rows])
+r = rows[0]
+print(r["provider"], r["group"], r["kind"], r["key"] == r["id"] == chat(1), r["cwd"] == real, r["age"], r["model"],
+      r["pane"], r["lost"], r["sub"] == "not running · " + real, r["at"] == now - 60_000)
+print(rows[1]["facts"][0], rows[1]["facts"][2])'
+      }
+      When call recents
+      The output should equal "['Titled chat', 'Reply with the single word OK and nothing else.', '00000006']
+cursor recent recent True True 60s None None False True True
+('said', 'OK') ('kind', 'Cursor chat, not running; Enter reopens it in a new tab')"
+    End
+
+    It 'interleaves Claude and Cursor RECENT rows by recency, five in all, after the running ones'
+      merged() {
+        panel_py "$CURSOR_HARNESS"'start = "/w/mixed"
+now = time.time()
+d = os.path.join(panel.CLAUDE, "projects", panel.project_slug(start))
+os.makedirs(d)
+for n, ago in ((1, 30), (2, 90), (3, 150), (4, 300), (5, 400)):
+    path = os.path.join(d, "%08d-0000-4000-8000-%012d.jsonl" % (n, n))
+    with open(path, "w") as f:
+        f.write(json.dumps({"type": "user", "message": {"content": f"task {n}"}}) + "\n")
+    os.utime(path, (now - ago, now - ago))
+meta(start, CHAT, updatedAtMs=(now - 60) * 1000, title="Cursor one")
+meta(start, "c2", updatedAtMs=(now - 120) * 1000, title="Cursor two")
+listing("persist-list-working.txt")
+panel.run_json = lambda argv, timeout=8: [] if argv[:2] == ["claude", "agents"] else None
+print([(r["provider"], r["group"], r["name"]) for r in panel.collect("", "", start, {})])'
+      }
+      When call merged
+      The output should equal "[('cursor', 'working', 'cursor-cursor-persist-probe-b79188b078-1-532758'), ('claude', 'recent', 'task 1'), ('claude', 'recent', 'task 2'), ('cursor', 'recent', 'Cursor two'), ('claude', 'recent', 'task 3'), ('claude', 'recent', 'task 4')]"
+    End
+
+    # The glyphs are the patched font's fa-claude (U+10E861) and usr-cursor-ai
+    # (U+10FB00), the ones ai-commit's harness picker shows; named here for reading.
+    It 'starts each row title with its provider glyph and one space'
+      tagged() {
+        panel_py 'import re
+p = panel.Panel.__new__(panel.Panel)
+p.loaded, p.expanded, p.selected_key = True, set(), "s1"
+row = lambda key, provider, name: {"key": key, "id": key, "pid": None, "kind": "background", "name": name,
+    "group": "idle", "pane": None, "where": "no tab", "where_kind": "none", "age": "1m", "model": None,
+    "sub": "idle · /w", "facts": [], "lost": False, "provider": provider}
+p.agents = [row("s1", "cursor", "probe chat"), row("s2", "claude", "fix the build")]
+named = lambda t: t.replace("\U0010E861", "<claude>").replace("\U0010FB00", "<cursor>")
+print({k: [hex(ord(c)) for c in v] for k, v in panel.PROVIDER_TAG.items()})
+for width in (70, 40):
+    lines = p.body_lines(width)[0]
+    print([named(t) for t in (" ".join(re.sub(r"\x1b\[[0-9;]*m", "", line).split()) for line in lines) if "<" in named(t)])'
+      }
+      When call tagged
+      The output should equal "{'claude': ['0x10e861', '0x20'], 'cursor': ['0x10fb00', '0x20']}
+['○ <cursor> probe chat no tab 1m ▸', '○ <claude> fix the build no tab 1m ▸']
+['○ <cursor> probe chat ▸', '○ <claude> fix the build ▸']"
+    End
+
+    It 'opens a running session in its pane or attached in a new tab, and a chat resumed in a new tab'
+      opened() {
+        panel_py "$CURSOR_HARNESS"'calls, ran = [], []
+panel.mux = lambda snippet, *args, **kw: calls.append(args) or (0, "")
+panel.run = lambda argv, **kw: ran.append(argv[:2]) or (0, "")
+running = {"key": SESSION, "id": SESSION, "pid": None, "kind": "background", "name": "probe", "cwd": WS,
+           "pane": None, "lost": False, "provider": "cursor"}
+recent = dict(running, key=CHAT, id=CHAT, kind="recent")
+print(panel.open_refusal(running), panel.open_agent(running, "S1"), panel.open_refusal(recent), panel.open_agent(recent, "S1"))
+print(calls[0][3] == panel.CURSOR_ATTACH, calls[0][4] == SESSION, calls[0][2] == WS,
+      calls[1][3] == panel.CURSOR_RESUME, calls[1][4] == CHAT)
+print(panel.open_agent(dict(running, pane={"session": "S", "block": "b1", "window": "w1"}), "S1"), ran, len(calls))
+seen = []
+panel.subprocess.Popen = lambda argv, **kw: seen.append(json.loads(argv[3]))
+panel.open_detached(recent, "S1")
+print(seen[0]["provider"], seen[0]["kind"], seen[0]["key"] == CHAT)'
+      }
+      When call opened
+      The output should equal "None None None None
+True True True True True
+None [['rex', 'focus']] 3
+cursor recent True"
+    End
+
+    It 'attaches through cursor-bg-session --attach, holding the tab when it ends at once'
+      held() {
+        mkdir -p "$HOME/.local/libexec"
+        printf '%s\n' '#!/bin/sh' 'echo "Could not attach $1 $2"' >"$HOME/.local/libexec/cursor-bg-session"
+        chmod +x "$HOME/.local/libexec/cursor-bg-session"
+        panel_py 'import subprocess
+for script in (panel.CURSOR_ATTACH, panel.CURSOR_RESUME):
+    print(subprocess.run(["sh", "-c", script, "sh", "x1"], input="\n", capture_output=True, text=True).stdout)'
+      }
+      When call held
+      The output should equal "Could not attach --attach x1
+
+cursor-bg-session --attach x1 ended at once. Press Enter to close this tab. 
+Could not attach --resume x1
+
+cursor-bg-session --resume x1 ended at once. Press Enter to close this tab. "
+    End
+
+    It 'answers R and M with a word, stops a running session after a confirm, and never removes a chat'
+      keyed() {
+        panel_py "$CURSOR_HARNESS"'p = panel.Panel.__new__(panel.Panel)
+p.mode, p.start_cwd, p.message, p.message_until = "list", os.environ["HOME"], "", 0
+p.dirty, p.lock, p.expanded, p.my_session = threading.Event(), threading.Lock(), set(), "session:me"
+asked, did = [], []
+panel.ask_float = lambda snippet, *args: asked.append((snippet, args)) or (0, "yes")
+panel.kill_agent = lambda a: did.append(("kill", a["id"])) or "killed"
+panel.open_detached = lambda a, session: did.append(("open", a["kind"]))
+def settle():
+    for t in threading.enumerate():
+        if t is not threading.current_thread():
+            t.join(5)
+running = {"key": SESSION, "id": SESSION, "pid": None, "kind": "background", "name": "probe", "cwd": WS,
+           "group": "idle", "pane": None, "lost": False, "model": None, "provider": "cursor"}
+recent = dict(running, key=CHAT, id=CHAT, kind="recent", group="recent")
+p.agents, p.selected_key = [running, recent], SESSION
+for k in ("r", "m"):
+    p.on_key(k); print(p.message, "|", p.mode)
+p.on_key("ctrl+x"); settle()
+print(asked[-1][0].startswith("mux::confirm --danger"), asked[-1][1], did)
+p.selected_key = CHAT; asked.clear(); did.clear()
+for k in ("r", "m", "ctrl+x"):
+    p.on_key(k); print(p.message)
+print(asked, did)
+print(p.on_key("enter"), did)'
+      }
+      When call keyed
+      The output should equal "Not supported for Cursor sessions | list
+Not supported for Cursor sessions | list
+True ('Stop “probe”? It keeps its history.',) [('kill', 'cursor-cursor-persist-probe-b79188b078-1-532758')]
+Not supported for Cursor sessions
+Not supported for Cursor sessions
+Not running; a Cursor chat is kept, not removed
+[] []
+True [('open', 'recent')]"
+    End
+
+    It 'stops a running session with agent persist stop'
+      stopped() {
+        spec_sandbox
+        spec_stub "$SANDBOX" agent 'echo "Stopped persistent session: $3"'
+        export CURSOR_BIN="$SANDBOX/agent"
+        panel_py 'print(panel.kill_agent({"provider": "cursor", "kind": "background", "id": "sess1", "pid": None}))'
+        spec_stub_calls "$SANDBOX" agent
+        spec_stub "$SANDBOX" agent 'echo "Cursor-managed persistent session not found: $3"' 'exit 1'
+        panel_py 'print(panel.kill_agent({"provider": "cursor", "kind": "background", "id": "bogus-id", "pid": None}))'
+      }
+      When call stopped
+      The output should equal "Stopped; its chat is kept
+persist stop sess1
+cursor-agent persist stop failed"
     End
   End
 End

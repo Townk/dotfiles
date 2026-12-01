@@ -1281,8 +1281,8 @@ keymap:
   - {key: cmd+r, desc: reload config, rex: client.config.reload}
   - {key: cmd+shift+f, desc: edit scrollback, rex: edit_scrollback}
   - {key: cmd+shift+v, desc: clipboard history, rex: {action: float_picker, args: {picker: clipboard}}}
-  # Rex only: the panel maps Claude sessions to Rex tabs, so tmux has no twin.
-  - {key: cmd+shift+a, desc: claude agents panel, rex: agents_panel}
+  # Rex only: the panel maps agent sessions to Rex tabs, so tmux has no twin.
+  - {key: cmd+shift+a, desc: agents panel, rex: agents_panel}
   # tmux binds these two in its root table (keymap-base.conf), not from a Cmd
   # chord; Rex binds the same keys itself.
   - {key: ctrl+shift+u, desc: glyph picker, rex: {action: float_picker, args: {picker: glyph}}}
