@@ -118,18 +118,30 @@ local function pane_env(ctx)
 end
 
 -- Run one of our scripts for the focused pane. Returns the exec result, or
--- nil after logging why it could not run or failed.
-local function run_script(ctx, argv)
+-- nil after logging why it could not run or failed. With `notify` (a title),
+-- the failure is also posted as a macOS notification, the last line of
+-- stderr as its text: the Lua API has no way to show a message in the app,
+-- and nobody who pressed a key reads the server log. Exit 10 is a failure
+-- the script already put on screen (dispatch-rex.zsh's QL_RX_FAIL_SHOWN).
+local function run_script(ctx, argv, notify)
   local r, err = rex.exec(argv, { env = pane_env(ctx), timeout = 30 })
+  local why
   if r == nil then
-    rex.log("error", table.concat(argv, " ") .. ": " .. tostring(err))
-    return nil
-  end
-  if not r.ok then
+    why = tostring(err)
+    rex.log("error", table.concat(argv, " ") .. ": " .. why)
+  elseif not r.ok then
+    why = r.timed_out and "timed out after 30s"
+      or (r.stderr or ""):match("([^\n]+)\n*$") or ("exited " .. tostring(r.code))
     rex.log("warn", table.concat(argv, " ") .. " exited " .. tostring(r.code) .. ": " .. (r.stderr or ""))
-    return nil
+  else
+    return r
   end
-  return r
+  if notify and not (r and r.code == 10) then
+    rex.exec({ "/usr/bin/osascript", "-e", "on run argv",
+      "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+      "-e", "end run", notify, (why:gsub("^quick%-launch: ", "")) }, { timeout = 5 })
+  end
+  return nil
 end
 
 ---------------------------------------------------------------------------
@@ -243,7 +255,7 @@ local function quick_launch(kind, title, in_window)
     -- after `run` returns).
     rex.client.queue("client.mode.exit_all")
 
-    local rows = run_script(ctx, { SCRIPTS .. "/quick-launch", "rows", kind })
+    local rows = run_script(ctx, { SCRIPTS .. "/quick-launch", "rows", kind }, title)
     if rows == nil then return end
 
     local items = {}
@@ -278,7 +290,7 @@ local function quick_launch(kind, title, in_window)
       return
     end
 
-    local opened = run_script(ctx, { SCRIPTS .. "/quick-launch", "pick", kind, id })
+    local opened = run_script(ctx, { SCRIPTS .. "/quick-launch", "pick", kind, id }, title)
     if opened == nil then return end
     local session = opened.stdout:match("@select:(%S+)")
     local window = opened.stdout:match("@select:%S+ (window:%S+)")
