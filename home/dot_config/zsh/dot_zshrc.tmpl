@@ -72,6 +72,24 @@ _zsh_should_autoattach_mux() {
 # and the welcome separator can reference C_HEX_* (the effective palette when an
 # override is active, else canonical). chezmoi-system.zsh is fork-free and guarded.
 source "${THEME_PALETTE_FILE:-${XDG_CONFIG_HOME:-$HOME/.config}/theme/chezmoi-system.zsh}"
+{{- if (includeTemplate "profile-traits.tmpl" . | fromJson).headless }}
+
+# Host tint for a Rex pane on this box. A headless box's Rex panes are always
+# viewed from another machine, through the app's own connection to this box's
+# server: no ssh is in front, so the client's rex-pane-tint never sees them.
+# Paint the background the connecting client pushed (ssh-prepare-connection's
+# theme step), in rex-pane-tint's form. theme-apply honours the override only
+# over ssh, so `base` is read from the file. Before the instant prompt.
+_rex_tint_override="${XDG_CONFIG_HOME:-$HOME/.config}/theme/override.toml"
+if [[ "${TERM_PROGRAM:-}" == rex && -t 1 && -r "$_rex_tint_override" ]] &&
+   ! mux::in_session && ! mux::is_remote; then
+  for _rex_tint_line in "${(@f)$(<"$_rex_tint_override")}"; do
+    [[ "$_rex_tint_line" =~ '^[[:space:]]*base[[:space:]]*=[[:space:]]*"?#?([[:xdigit:]]{6})"?[[:space:]]*$' ]] &&
+      printf '\e]11;#%s\a' "$match[1]"
+  done
+fi
+unset _rex_tint_override _rex_tint_line
+{{- end }}
 
 # gpg-agent forward drift notice — SSH login shells only, BEFORE the mux
 # attach below. The forwarded agent socket path embeds the remote uid + gpgconf's
