@@ -153,7 +153,9 @@ rexSettings:
   # Font", and only the Mono family name reaches ours.
   - {action: client.setting.terminal.advanced_fonts.fallback_fonts, value: "Symbols Nerd Font Mono, Apple Color Emoji, Menlo"}
   - {action: client.setting.terminal.advanced_fonts.ligatures, value: true}
-  - {action: client.setting.interface.panes.headers, value: hidden}
+  # Pane headers appear on hover (the owner's choice in the app; `hidden`
+  # here had been putting them back to hidden on every settings push).
+  - {action: client.setting.interface.panes.headers, value: on_hover}
   - {action: client.setting.interface.panes.density, value: comfortable}
   - {action: client.setting.interface.active_panes.fade, value: both}
   - {action: client.setting.interface.active_panes.active_border, value: true}
