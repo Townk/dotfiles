@@ -102,7 +102,7 @@ step_gpg() {
 }
 
 step_symbols_db() {
-  rsync -z --timeout=8 -e 'ssh -o ConnectTimeout=5' \
+  rsync -z --timeout=8 -e 'ssh -o ClearAllForwardings=yes -o ConnectTimeout=5' \
     ~/.local/share/fonts/nerd-font/symbols.db \
     "$target:.local/share/fonts/nerd-font/" </dev/null >/dev/null 2>&1
 }
@@ -126,7 +126,7 @@ step_theme() {
     print -r -- "base = \"$hex\""
   } >"$tmp"
 
-  rsync -z --timeout=8 -e 'ssh -o ConnectTimeout=5' \
+  rsync -z --timeout=8 -e 'ssh -o ClearAllForwardings=yes -o ConnectTimeout=5' \
     "$tmp" "$target:.config/theme/override.toml" </dev/null >/dev/null 2>&1
   rm -f "$tmp"
 }
