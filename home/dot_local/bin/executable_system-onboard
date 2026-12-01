@@ -410,6 +410,14 @@ default_frontmatter() {
 # LocalHostName || hostname -s`), not our alias for it, so a puller's `rsync
 # -e ssh $source_host:...` only resolves if this machine's ssh config also
 # knows that exact name.
+#
+# `forward-alias` (front matter, optional, hand-authored): one of the `alias:`
+# tokens that alone carries the forwards — clipboard and gpg, plus
+# StreamLocalBindUnlink — rendered as its own `Host` block after the shared
+# one. The other aliases keep the shared settings and the hook but bind
+# nothing, so a quick `ssh <primary>` can no longer take a remote socket or
+# port away from the long-lived connection that uses the forward alias (e.g.
+# a terminal app's tunnel). A token not in the alias list renders as if absent.
 write_ssh_conf() {
   local conf="$1" alias="$2" hostname="$3" want_clip="$4" peer_hint="${5:-}"
   setopt local_options extended_glob
@@ -463,6 +471,13 @@ write_ssh_conf() {
   done
   aliases=("${(@u)aliases}")            # dedupe, order-preserving
   (( ${#aliases} )) || aliases=("$alias")
+
+  local forward_alias
+  forward_alias="$(print -r -- "$frontmatter" | awk '/^#[[:space:]]*forward-alias:/{sub(/^#[[:space:]]*forward-alias:[[:space:]]*/,"");print;exit}')"
+  if [[ -n "$forward_alias" ]] && ! (( ${aliases[(Ie)$forward_alias]} )); then
+    log_warn "ignoring forward-alias '$forward_alias' in $conf front matter — not one of its aliases"
+    forward_alias=""
+  fi
 
   # `peer-hostname` — same "read from front matter, seed once if absent" deal
   # as `prepare` above. Seed it into the front matter (before the closing `#
@@ -538,6 +553,12 @@ write_ssh_conf() {
     print -r -- "    HostName $hostname"
     if [[ -n "$login_user" ]]; then
       print -r -- "    User $login_user"
+    fi
+    if [[ -n "$forward_alias" ]] && ((want_clip || want_gpg)); then
+      print -r -- ""
+      print -r -- "# Forwards only on $forward_alias (front matter 'forward-alias'): the other"
+      print -r -- "# names bind nothing, so they never take these from its connection."
+      print -r -- "Host $forward_alias"
     fi
     if ((want_clip)); then
       print -r -- "    # Clipboard bridge — exposes this machine's clipboard to $alias so its nvim /"

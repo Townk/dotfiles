@@ -61,6 +61,12 @@ Include ~/.ssh/config.d/*
 #   #                             for it. Omitted (or equal to <devbox>)
 #   #                             ⇒ no second name. Seeded once, then
 #   #                             preserved verbatim like `prepare` above.
+#   # forward-alias: <name>       OPTIONAL — one of the `alias:` tokens that
+#   #                             alone carries the forwards (clipboard, gpg,
+#   #                             StreamLocalBindUnlink), in its own `Host`
+#   #                             block. The other aliases bind nothing, so a
+#   #                             quick ssh never takes them from the
+#   #                             long-lived connection on <name>.
 #   # ---
 #
 # The header is the "front matter": system-onboard preserves everything ABOVE the

@@ -255,6 +255,31 @@ Describe 'system-onboard: write_ssh_conf (alias lists / R-batch Task A)'
     The status should be success
     The contents of file "$conf" should include 'Match originalhost mac-mini,mini,owner-mac-mini,owner-mac-mini.local exec'
   End
+
+  It 'puts every forward under the forward-alias Host block only'
+    conf="$CONFDIR/box.conf"
+    printf '%s\n' '# ---' '# alias: box box-app' '# prepare: all' '# forward-alias: box-app' '# ---' \
+      'Host box' '    HostName box.example' >"$conf"
+    run_write "$conf" box box.example 1 >/dev/null
+    # The Host block each forward line sits in, deduped: only box-app.
+    When run command sh -c 'awk '\''/^Host /{h=$0} /^ *(RemoteForward|LocalForward|StreamLocalBindUnlink)/{print h}'\'' "$1" | sort -u' _ "$conf"
+    The status should be success
+    The output should equal "Host box-app"
+    The contents of file "$conf" should include "StreamLocalBindUnlink yes"
+    The contents of file "$conf" should include "Host box box-app"
+    The contents of file "$conf" should include 'Match originalhost box,box-app exec'
+  End
+
+  It 'ignores a forward-alias that is not one of the aliases'
+    conf="$CONFDIR/box.conf"
+    printf '%s\n' '# ---' '# alias: box' '# prepare: theme' '# forward-alias: other' '# ---' \
+      'Host box' '    HostName box.example' >"$conf"
+    When call run_write "$conf" box box.example 1
+    The status should be success
+    The stderr should include "not one of its aliases"
+    The contents of file "$conf" should not include "Host other"
+    The contents of file "$conf" should include "RemoteForward 127.0.0.1:2490 127.0.0.1:2489"
+  End
 End
 
 # MED-4: a headless box a PRIOR operator onboarded already carries an
