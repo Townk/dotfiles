@@ -123,6 +123,14 @@ if [ -d /snap/bin ]; then
     *) PATH="$PATH:/snap/bin" ;;
   esac
 fi
+# /usr/local/bin comes from /etc/paths via path_helper, which we skip (see the
+# Homebrew note above). Appended so Homebrew's copies of a tool still win.
+if [ -d /usr/local/bin ]; then
+  case ":$PATH:" in
+    *":/usr/local/bin:"*) ;;
+    *) PATH="$PATH:/usr/local/bin" ;;
+  esac
+fi
 export PATH
 
 # Secret env vars (API keys, tokens). ~/.config/zsh/secrets.sh is a non-secret
