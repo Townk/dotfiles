@@ -880,6 +880,8 @@ _mux_rx_label_arg() {
 #          Rex has no respawn, so the window id changes; the label does not;
 #   focus  it is focused and shown as it is (the first, in tab order), and
 #          <cmd> does not run. Non-zero when it cannot be focused.
+# $_MUX_RX_TAB_INTERACTIVE=1 runs <cmd> through an INTERACTIVE shell (`rex
+# window new --interactive`), as _MUX_RX_LAYER_INTERACTIVE does for a layer.
 _mux_rx_new_tab() {
   local session="$1" name="$2" cwd="$3" reuse="${4:-0}"
   shift 4
@@ -905,6 +907,7 @@ _mux_rx_new_tab() {
 
   local -a flags=(-s "$session" --json)
   [[ -n "$cwd" ]] && flags+=(-c "$cwd")
+  (($# && ${_MUX_RX_TAB_INTERACTIVE:-0})) && flags+=(--interactive)
   local -a label=()
   [[ -n "$name" ]] && label=("$(_mux_rx_label_arg "$name")")
   local out

@@ -121,6 +121,14 @@ window new -s session:main --json -c /tmp notes -- /bin/cat
     End
   End
 
+  It 'runs the command through an interactive shell with --interactive, and only then'
+    windows() { grep ' window new ' "$SW_TMP/rex.log" | sed 's/^--autostart=false //'; }
+    both() { mux::new_tab --interactive --name notes -- /bin/cat; mux::new_tab --name notes -- /bin/cat; windows; }
+    When call both
+    The output should equal "window new -s session:main --json --interactive notes -- /bin/cat
+window new -s session:main --json notes -- /bin/cat"
+  End
+
   It 'shows the tab mux::focus_tab focuses, by its position'
     focused() { mux::focus_tab 2; selects | grep -c 'window_id=window:two'; }
     When call focused

@@ -460,8 +460,10 @@ mux::popup() {
 #   is — its command keeps running and <cmd> is not started; it wins over
 #   --singleton. Rex only: the tmux arm ignores it (mux/tmux.zsh is frozen
 #   until tmux is retired), so there a second tab is opened.
+#   --interactive runs <cmd> with what ~/.zshrc sets up too (`rex window new
+#   --interactive`), not only the login environment. Rex only, as above.
 mux::new_tab() {
-  local session="" name="" cwd="" singleton=0 focus=0
+  local session="" name="" cwd="" singleton=0 focus=0 interactive=0
   while (($#)); do
     case "$1" in
       --session) session="${2-}"; shift 2 ;;
@@ -469,6 +471,7 @@ mux::new_tab() {
       --cwd) cwd="${2-}"; shift 2 ;;
       --singleton) singleton=1; shift ;;
       --focus-existing) focus=1; shift ;;
+      --interactive) interactive=1; shift ;;
       --) shift; break ;;
       *) break ;;
     esac
@@ -478,7 +481,7 @@ mux::new_tab() {
   (( focus )) && rx_reuse=focus
   case "$(mux::backend)" in
     tmux)   _mux_tx_new_tab "$session" "$name" "$cwd" "$singleton" -- "$@" ;;
-    rex)    _mux_rx_new_tab "$session" "$name" "$cwd" "$rx_reuse" -- "$@" ;;
+    rex)    _MUX_RX_TAB_INTERACTIVE=$interactive _mux_rx_new_tab "$session" "$name" "$cwd" "$rx_reuse" -- "$@" ;;
     *) _mux::unknown_backend new_tab ;;
   esac
 }
