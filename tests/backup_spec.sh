@@ -1642,7 +1642,8 @@ EOF
     #                         waiting: release it, join it, then let the real
     #                         flock take the lock, now free
     #   flock_wait outlasts   the holder outlasts the wait: the acquire is
-    #                         tried once, without blocking, and fails
+    #                         tried once, without blocking, and fails — rc 2
+    #                         for a timed one, as a real wait that runs out
     # An acquire that asks for no timeout is never waited for, so a prune
     # that stopped asking for one fails to get the lock in both cases. Each
     # request is logged to $FIX/flock.calls as "<timeout> <lock file>".
@@ -1663,7 +1664,9 @@ EOF
           builtin zsystem "$@"
           return
         fi
-        builtin zsystem flock -t 0 "${@[-1]}"
+        builtin zsystem flock -t 0 "${@[-1]}" && return 0
+        (( t > 0 )) && return 2
+        return 1
       }
     }
 

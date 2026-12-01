@@ -871,7 +871,9 @@ poll::until() {
 # keeps the fd open). timeout defaults to 0 = NON-BLOCKING: rc 1 when the lock
 # is already held (callers coalesce/skip rather than queue). A positive timeout
 # waits up to that many seconds for the current holder to finish. Returns the
-# `zsystem flock` status (0 on acquire, non-zero on busy/timeout).
+# `zsystem flock` status: 0 on acquire; 2 when a positive timeout ran out with
+# the lock still held; 1 when busy with timeout 0, or on an error (a file that
+# cannot be opened).
 #
 # The lockfile touch is CONDITIONAL (only when the file is absent) — NOT an
 # unconditional `: >> file`. This is load-bearing under fcntl: `zsystem flock`
@@ -891,11 +893,17 @@ lock::hold() {
   [[ -e "$lockfile" ]] || : >> "$lockfile" 2>/dev/null
   # -i: zsh retries a busy lock once a SECOND by default, so a waiter noticed
   # a lock released 10 ms later only after a full second. 0.05 s keeps a
-  # contended caller responsive at a negligible cost while it waits.
+  # contended caller responsive at a negligible cost while it waits. zsh 5.8
+  # has no -i and fails at once with rc 1, as for any error (a wait that runs
+  # out is rc 2), so rc 1 is retried once without it.
   if [[ "$timeout" == (0|0.0|) ]]; then
     zsystem flock -t 0 "$lockfile" 2>/dev/null
   else
+    local rc
     zsystem flock -t "$timeout" -i 0.05 "$lockfile" 2>/dev/null
+    rc=$?
+    ((rc == 1)) || return $rc
+    zsystem flock -t "$timeout" "$lockfile" 2>/dev/null
   fi
 }
 

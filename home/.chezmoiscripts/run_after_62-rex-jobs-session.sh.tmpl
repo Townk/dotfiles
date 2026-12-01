@@ -28,8 +28,19 @@ root="${JOB_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/jobs}"
 mkdir -p -- "$root" 2>/dev/null || exit 0
 zmodload zsh/system 2>/dev/null || exit 0
 : >> "$root/.rex.lock" 2>/dev/null
-zsystem flock -t 15 -i 0.05 "$root/.rex.lock" 2>/dev/null \
-  || { echo "⚠️  Could not keep the Rex Jobs session open: the Jobs lock is busy; the next 'chezmoi apply' tries again." >&2; exit 0; }
+# zsh 5.8 has no -i and fails at once with rc 1, as for any error (a wait
+# that runs out is rc 2), so rc 1 is retried once without it.
+zsystem flock -t 15 -i 0.05 "$root/.rex.lock" 2>/dev/null
+rc=$?
+if [ "$rc" -eq 1 ]; then
+  zsystem flock -t 15 "$root/.rex.lock" 2>/dev/null
+  rc=$?
+fi
+case "$rc" in
+  0) ;;
+  2) echo "⚠️  Could not keep the Rex Jobs session open: the Jobs lock is busy; the next 'chezmoi apply' tries again." >&2; exit 0 ;;
+  *) echo "⚠️  Could not keep the Rex Jobs session open: taking the Jobs lock $root/.rex.lock failed (rc $rc); the next 'chezmoi apply' tries again." >&2; exit 0 ;;
+esac
 
 listing="$("$rex" --autostart=false --timeout 5s ls --json 2>/dev/null)" || exit 0
 has_jobs="$(printf '%s' "$listing" | jq -r 'any(.sessions[]?; .label == "Jobs")' 2>/dev/null)" || exit 0
