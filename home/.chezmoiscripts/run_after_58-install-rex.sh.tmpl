@@ -1,0 +1,58 @@
+{{- if eq .chezmoi.os "linux" -}}
+#!/bin/sh
+set -eu
+
+# Install the Rex server on every Linux box, for this account only (no sudo):
+# the official installer with --user puts rex in ~/.local/bin and runs
+# `rex server install`, which sets up the account's server to start at boot.
+# Numbered before the Rex hooks (59-62), so a fresh box has a server for them.
+#
+# Runs on every apply, not run_onchange: a run_onchange script is spent
+# however it ends, so one that met no network would never install Rex. The
+# skip, once Rex is there, is one `rex version`. To update Rex, or move it to
+# another channel, run the installer again by hand.
+#
+# Never fails the apply: a failed download or install only warns.
+
+channel=preview
+installer=https://pkgs.superlogical.com/rex/install.sh
+
+# Superlogical's rex answers `rex version` with "rex <version>"; the `rex` some
+# distros ship (Perl's Rex deployment tool) does not.
+is_rex() { [ -x "$1" ] && "$1" version 2>/dev/null | grep -q '^rex [0-9]'; }
+
+is_rex "$HOME/.local/bin/rex" && exit 0
+found="$(command -v rex 2>/dev/null || true)"
+[ -n "$found" ] && is_rex "$found" && exit 0
+
+# `rex server install` talks to the account's systemd manager, which needs
+# XDG_RUNTIME_DIR; an apply from su, cron or a bare ssh command may lack it.
+if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -d "/run/user/$(id -u)" ]; then
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
+fi
+
+if ! script="$(curl -fsSL "$installer")"; then
+  echo "⚠️  Rex: could not download $installer; the next chezmoi apply tries again." >&2
+  exit 0
+fi
+# $REX_INSTALL_DRY_RUN is the test seam: the installer prints what it would do.
+if ! printf '%s\n' "$script" | sh -s -- --channel "$channel" --user ${REX_INSTALL_DRY_RUN:+--dry-run}; then
+  if is_rex "$HOME/.local/bin/rex"; then
+    echo "⚠️  Rex: installed, but its server is not set up to start at boot. Its message above says why; then run: $HOME/.local/bin/rex server install" >&2
+  else
+    echo "⚠️  Rex: the installer failed (its message is above); the next chezmoi apply tries again." >&2
+  fi
+  exit 0
+fi
+[ -z "${REX_INSTALL_DRY_RUN:-}" ] || exit 0
+
+# Without linger, the account's systemd manager, and the Rex server with it,
+# stops at logout, taking every session along.
+user="${USER:-$(id -un)}"
+if command -v loginctl >/dev/null 2>&1 &&
+   [ "$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)" != yes ] &&
+   ! loginctl enable-linger "$user" 2>/dev/null; then
+  echo "⚠️  Rex: the server stops when you log out. To keep it running, run: sudo loginctl enable-linger $user" >&2
+fi
+{{- end }}

@@ -145,6 +145,8 @@ Library/**
      above). */}}
 .local/bin/system-service-systemd
 .local/share/zsh/site-functions/_system-service-systemd
+{{/* The Rex server installer is for Linux; a Mac gets Rex with its app. */}}
+.chezmoiscripts/*-install-rex.sh
 {{- end }}
 {{ if eq .chezmoi.os "linux" -}}
 {{/* Homebrew is macOS-only in this system (no linuxbrew). Omit the worker so
@@ -323,13 +325,15 @@ AGENTS.md
      It used to be gated on "rex on PATH or ~/.config/rex exists"; the Mac app
      keeps its CLI inside its bundle, off the login PATH, so a fresh install
      never matched, the dir was never created, and so it never became its own
-     witness: the work laptop simply never got its config. Rex is installed by
-     hand (not a declared package), so presence at apply time is no signal.
+     witness: the work laptop simply never got its config. On a Mac, Rex is
+     installed by hand with its app, so presence at apply time is no signal.
      The Rex apply hooks find the CLI themselves (rex-bin.sh.tmpl) and exit 0
      where there is none, so shipping the config to a box without Rex is
-     harmless. Headless boxes get it only where a Rex server CLI is on PATH
-     (a remote `rex -S` host), as before. */}}
-{{- if and $traits.headless (not (lookPath "rex")) }}
+     harmless. Every Linux box gets it too: 58-install-rex installs the
+     server there, after this list is read, so a fresh box's first apply
+     would otherwise miss the config. Other headless boxes get it only where
+     a Rex server CLI is on PATH (a remote `rex -S` host). */}}
+{{- if and $traits.headless (ne .chezmoi.os "linux") (not (lookPath "rex")) }}
 .config/rex
 .config/rex/**
 {{- end }}

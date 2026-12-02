@@ -1,4 +1,4 @@
-{{- $hasRex := or (lookPath "rex") (stat (joinPath .chezmoi.homeDir ".config/rex")) -}}
+{{- $hasRex := or (eq .chezmoi.os "linux") (lookPath "rex") (stat (joinPath .chezmoi.homeDir ".config/rex")) -}}
 {{- $hasQmk := and (stat (joinPath .chezmoi.homeDir "Projects/platforms/keyboards/qmk")) (stat (joinPath .chezmoi.homeDir "Projects/platforms/keyboards/qmk-config")) -}}
 {{- $hasWeztermPlugins := and (stat (joinPath .chezmoi.homeDir "Projects/apps/wezterm/quicklaunch.wezterm")) (stat (joinPath .chezmoi.homeDir "Projects/apps/wezterm/statusbar.wezterm")) -}}
 # default.yaml — managed quick-launch targets, backend-agnostic.
