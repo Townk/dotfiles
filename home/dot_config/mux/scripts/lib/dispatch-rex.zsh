@@ -432,28 +432,36 @@ _ql_rx_remote_main_candidates() {
     | select(. as $w | $locals | all(. as $s | same($w.tabs; $s) | not)) | .id' 2>/dev/null
 }
 
-# ql_rx_focus_remote_main <ssh-host> — when an app window already shows that
-# box's `Main`, bring it to the front and succeed; otherwise fail, having
-# done nothing. Local and fast — no ssh: a non-local session labelled Main
-# can only be that box's while it is the server's one host. Asked twice, a
-# moment apart, so a tab title changing between the two reads of one pass
-# cannot pass a local window off as remote.
+# _ql_rx_remote_session <ssh-host> <ws-json> — the name of the workspace's
+# session on that box: its `rex_session`, else "Main (<ssh-host>)". The name
+# carries the host, so each box's session can be told apart by the window
+# title alone.
+_ql_rx_remote_session() {
+  local s
+  s="$(jq -r '.rex_session // empty' <<<"$2")"
+  print -r -- "${s:-Main ($1)}"
+}
+
+# ql_rx_focus_remote_main <session> — when an app window already shows the
+# remote session of that name (_ql_rx_remote_session), bring it to the front
+# and succeed; otherwise fail, having done nothing. Local and fast — no ssh:
+# the name is the box's own. Asked twice, a moment apart, so a tab title
+# changing between the two reads of one pass cannot pass a local window off
+# as remote.
 ql_rx_focus_remote_main() {
-  local ssh_host="$1" a b id
-  [[ "$(_mux_rx_run --timeout 3s hosts --json 2>/dev/null |
-    jq -r --arg e "ssh://$ssh_host" '[.hosts[]?] | length == 1 and (.[0].host.endpoints | index($e) != null)')" == true ]] ||
-    return 1
-  a="$(_ql_rx_remote_main_candidates Main)" && [[ -n "$a" ]] || return 1
+  local name="$1" a b id
+  a="$(_ql_rx_remote_main_candidates "$name")" && [[ -n "$a" ]] || return 1
   sleep 0.3
-  b="$(_ql_rx_remote_main_candidates Main)" || return 1
+  b="$(_ql_rx_remote_main_candidates "$name")" || return 1
   for id in "${(@f)a}"; do
     (( ${${(@f)b}[(Ie)$id]} )) && { _ql_rx_focus_app_window "$id"; return; }
   done
   return 1
 }
 
-# ql_rx_open_remote_main <ssh-host> [prepare] — show that box's own `Main`
-# session, on the Rex server there, in the app's front window. The app takes
+# ql_rx_open_remote_main <ssh-host> [prepare] — show that box's own session,
+# the caller's `rsession` on the Rex server there (_ql_rx_remote_session),
+# in the app's front window. The app takes
 # `session.select` only from the server that holds the session (from ours it
 # fails with SessionNotFoundOnServer), so the whole exchange runs on that box
 # in ONE ssh — each connection costs ~11s through poppy, against run_script's
@@ -461,19 +469,21 @@ ql_rx_focus_remote_main() {
 # fail (or unlink its gpg socket). Those seconds show nothing in the app, so
 # the status capsule says it is connecting, then clears or shows the error.
 #
-# `Main` is made only when the box has none: under a lock, so two launches
-# cannot both make one, and never when the listing itself failed.
+# The session is made only when the box has none of that name: under a
+# lock, so two launches cannot both make one, and never when the listing
+# itself failed. A box's `Main` from before sessions carried the host is
+# renamed instead, so its shells carry on.
 #
 # With [prepare] (a function), the box resolves everything first, then waits:
 # prepare runs once it is ready, and only then is the session selected — a
 # round trip later, not ~12s later. prepare failing selects nothing.
 #
-# [prepare] is the new-window path: the box then marks `Main` as shown in a
-# window of its own, which rex-window-close there closes when Main's last
-# shell exits (it cannot see the app's windows). Showing Main in the front
+# [prepare] is the new-window path: the box then marks the session as shown
+# in a window of its own, which rex-window-close there closes when its last
+# shell exits (it cannot see the app's windows). Showing it in the front
 # window removes the mark: that window was the user's before.
 ql_rx_open_remote_main() {
-  local ssh_host="$1" prepare="${2-}" rc=0 label msg line="" prepared=1 pid
+  local ssh_host="$1" prepare="${2-}" rc=0 host_label msg line="" prepared=1 pid
   local remote='
     rex=~/.local/bin/rex
     apps=$($rex client ls --json | jq -r ".clients[]? | select(.info.kind == \"app\" and .connection_state == \"connected\") | [.client_id, .info.label // \"\"] | join(\" \")")
@@ -485,8 +495,15 @@ ql_rx_open_remote_main() {
     exec 9>"${XDG_RUNTIME_DIR:-/tmp}/quick-launch-rex-main.lock"
     flock -w 20 9 || exit 6
     sessions=$($rex ls --json) || exit 5
-    sid=$(printf "%s" "$sessions" | jq -er "[.sessions[]? | select(.label == \"Main\") | .session_id] | first // \"\"") || exit 5
-    [ -n "$sid" ] || sid=$($rex new Main --json | jq -r ".session_id // empty")
+    sid=$(printf "%s" "$sessions" | jq -er --arg l "$2" "[.sessions[]? | select(.label == \$l) | .session_id] | first // \"\"") || exit 5
+    if [ -z "$sid" ]; then
+      sid=$(printf "%s" "$sessions" | jq -er "[.sessions[]? | select(.label == \"Main\") | .session_id] | first // \"\"") || exit 5
+      if [ -n "$sid" ]; then
+        $rex session rename "$sid" "$2" >/dev/null || exit 5
+      else
+        sid=$($rex new "$2" --json | jq -r ".session_id // empty")
+      fi
+    fi
     [ -n "$sid" ] || exit 5
     exec 9>&-
     if [ "${1-}" = hold ]; then
@@ -501,13 +518,13 @@ ql_rx_open_remote_main() {
       rm -f "$marks/$sid"
     fi
   '
-  label="$(_mux_rx_run --timeout 3s hosts --json 2>/dev/null |
+  host_label="$(_mux_rx_run --timeout 3s hosts --json 2>/dev/null |
     jq -r --arg e "ssh://$ssh_host" '[.hosts[]?.host | select(.endpoints | index($e)) | .label] | first // empty')" || :
-  ql_rx_status set "Connecting to ${label:-$ssh_host}…" || :
+  ql_rx_status set "Connecting to ${host_label:-$ssh_host}…" || :
   if [[ -z "$prepare" ]]; then
-    ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "$remote" >/dev/null </dev/null || rc=$?
+    ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- show ${(qq)rsession}; $remote" >/dev/null </dev/null || rc=$?
   else
-    coproc ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- hold; $remote"
+    coproc ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- hold ${(qq)rsession}; $remote"
     pid=$!
     read -r -t 40 -p line || :
     if [[ "$line" == ready ]]; then
@@ -521,12 +538,12 @@ ql_rx_open_remote_main() {
     return 0
   fi
   case $rc in
-    3) msg="Rex for Mac is not connected to '$ssh_host' — connect to host '${label:-$ssh_host}' in Rex for Mac first" ;;
+    3) msg="Rex for Mac is not connected to '$ssh_host' — connect to host '${host_label:-$ssh_host}' in Rex for Mac first" ;;
     4) msg="several Rex apps are connected to '$ssh_host'; not guessing which one to switch" ;;
-    5) msg="could not find or create session 'Main' on '$ssh_host'" ;;
-    6) msg="another quick launch is still opening 'Main' on '$ssh_host'" ;;
-    7) msg="the new window was not ready, so 'Main' on '$ssh_host' was not shown" ;;
-    *) msg="opening 'Main' on '$ssh_host' failed (exit $rc)" ;;
+    5) msg="could not find or create session '$rsession' on '$ssh_host'" ;;
+    6) msg="another quick launch is still opening '$rsession' on '$ssh_host'" ;;
+    7) msg="the new window was not ready, so '$rsession' on '$ssh_host' was not shown" ;;
+    *) msg="opening '$rsession' on '$ssh_host' failed (exit $rc)" ;;
   esac
   echo "quick-launch: $msg" >&2
   ql_rx_status fail "$msg" && return $QL_RX_FAIL_SHOWN
@@ -535,14 +552,16 @@ ql_rx_open_remote_main() {
 
 # ql_rx_open_workspace <ws-json> — switch to the session of that name, or
 # create and populate it first. Prints the `@select:` directive either way.
-# With `rex_ssh_host`, the workspace is that box's `Main` instead: the app
-# window already showing it is brought forward, or it is shown in this one.
+# With `rex_ssh_host`, the workspace is that box's own session instead
+# (_ql_rx_remote_session): the app window already showing it is brought
+# forward, or it is shown in this one.
 ql_rx_open_workspace() {
-  local ws="$1" sname sid ssh_host
+  local ws="$1" sname sid ssh_host rsession
   sname="$(jq -r '.name // .id' <<<"$ws")"
   ssh_host="$(jq -r '.rex_ssh_host // empty' <<<"$ws")"
   if [[ -n "$ssh_host" ]]; then
-    ql_rx_focus_remote_main "$ssh_host" && return 0
+    rsession="$(_ql_rx_remote_session "$ssh_host" "$ws")"
+    ql_rx_focus_remote_main "$rsession" && return 0
     ql_rx_open_remote_main "$ssh_host"
     return
   fi
@@ -633,14 +652,15 @@ _ql_rx_remote_window_prepare() {
 # already shows the workspace. Needs Remote Control on in the app, as every
 # `rex -C … do` does.
 #
-# With `rex_ssh_host`, an app window already showing the remote `Main` is
-# brought forward instead, and no window is opened. Otherwise the remote
-# `Main` is selected into the new window from that box's server. Its
+# With `rex_ssh_host`, an app window already showing that box's session
+# (_ql_rx_remote_session) is brought forward instead, and no window is
+# opened. Otherwise it is selected into the new window from that box's
+# server. Its
 # `session.select` names no app window (its window_id is a tab of the
 # session) and lands in the app's front window, so the window is opened only
 # once the box is ready to select, and raised again just before it does.
 ql_rx_open_workspace_window() {
-  local ws="$1" client="${REX_CLIENT:-}" sname sid fresh="" placeholder ssh_host
+  local ws="$1" client="${REX_CLIENT:-}" sname sid fresh="" placeholder ssh_host rsession
   if [[ -z "$client" ]]; then
     echo "quick-launch: no Rex app to open a window in (REX_CLIENT is unset)" >&2
     return 1
@@ -649,7 +669,8 @@ ql_rx_open_workspace_window() {
   ssh_host="$(jq -r '.rex_ssh_host // empty' <<<"$ws")"
 
   if [[ -n "$ssh_host" ]]; then
-    ql_rx_focus_remote_main "$ssh_host" && return 0
+    rsession="$(_ql_rx_remote_session "$ssh_host" "$ws")"
+    ql_rx_focus_remote_main "$rsession" && return 0
     local origin
     origin="$(_ql_rx_hs 'local w = hs.window.focusedWindow() return w and w:id() or ""')" || origin=""
     # On failure a window that was opened keeps its fresh session: an

@@ -138,6 +138,10 @@ Library/**
      cannot run there and the Rex Jobs session would stay empty — a second
      session on the box's server that the Mac app would show beside Main. */}}
 .chezmoiscripts/*-rex-jobs-session.sh
+{{/* A headless box's session is named by quick-launch after its host
+     ("Main (<ssh host>)"), so renaming another one to Main would put a second
+     session beside it. */}}
+.chezmoiscripts/*-rex-main-session.sh
 {{- end }}
 {{ if ne .chezmoi.os "linux" -}}
 {{/* systemd user units exist only on Linux; hide the worker elsewhere so

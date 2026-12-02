@@ -229,6 +229,92 @@ Describe 'quick-launch on Rex'
     End
   End
 
+  # A `rex_ssh_host` workspace lives on that box's own server, in a session
+  # named after the host. Two hosts are stored; the app's windows come from a
+  # stub, and `ssh` runs the remote command right here, in a HOME whose rex
+  # logs its arguments (one `;` after each) and answers `ls` from a fixture.
+  Describe 'remote workspace on a box of its own'
+    setup() {
+      load_libs
+      RM_TMP=$(mktemp -d)
+      RM_BOX="$RM_TMP/box"
+      RM_WINDOWS='[]'
+      mkdir -p "$RM_BOX/.local/bin" "$RM_BOX/bin" "$RM_BOX/run"
+      cat >"$RM_BOX/.local/bin/rex" <<'EOS'
+#!/bin/sh
+printf '%s;' "$@" >>"$HOME/rex.log"; echo >>"$HOME/rex.log"
+case "$*" in
+  "client ls --json") echo '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected"}]}' ;;
+  "ls --json") cat "$HOME/sessions.json" ;;
+  new\ *) echo '{"session_id":"session:new"}' ;;
+esac
+EOS
+      printf '#!/bin/sh\nexit 0\n' >"$RM_BOX/bin/flock"
+      chmod +x "$RM_BOX/.local/bin/rex" "$RM_BOX/bin/flock"
+      _mux_rx_run() {
+        [[ "$1" == --timeout ]] && shift 2
+        case "$*" in
+          "hosts --json") print -r -- '{"hosts":[{"host":{"label":"Studio Shell","endpoints":["ssh://studio-shell"]}},{"host":{"label":"Lab","endpoints":["ssh://lab-box"]}}]}' ;;
+          "ls --json") print -r -- '{"sessions":[{"session_id":"session:local","label":"Main"}]}' ;;
+        esac
+      }
+      _mux_rx_view() { print -r -- '{"windows":[{"label":"edit"}]}'; }
+      _ql_rx_app_windows() { print -r -- "$RM_WINDOWS"; }
+      _ql_rx_focus_app_window() { print -r -- "focus $1" >>"$RM_TMP/focus.log"; }
+      ql_rx_status() { :; }
+      sleep() { :; }
+      ssh() { HOME="$RM_BOX" PATH="$RM_BOX/bin:$PATH" XDG_RUNTIME_DIR="$RM_BOX/run" sh -c "${@[-1]}"; }
+    }
+    cleanup() { rm -rf "$RM_TMP"; }
+    BeforeEach 'setup'
+    AfterEach 'cleanup'
+
+    box_sessions() { print -r -- "{\"sessions\":[$1]}" >"$RM_BOX/sessions.json"; }
+    open() { ql_rx_open_workspace "$1" || return; cat "$RM_TMP/focus.log" "$RM_BOX/rex.log" 2>/dev/null || :; }
+
+    It 'names the session Main, after the ssh host'
+      When call _ql_rx_remote_session studio-shell '{"rex_ssh_host":"studio-shell"}'
+      The output should equal "Main (studio-shell)"
+    End
+
+    It 'takes the workspace'\''s rex_session instead'
+      When call _ql_rx_remote_session lab-box '{"rex_ssh_host":"lab-box","rex_session":"Lab Box"}'
+      The output should equal "Lab Box"
+    End
+
+    It 'brings forward the window of the host asked for, with no ssh'
+      RM_WINDOWS='[{"id":11,"title":"zsh - Main (studio-shell)","tabs":["zsh"]},{"id":12,"title":"zsh - Main (lab-box)","tabs":["zsh"]},{"id":13,"title":"edit - Main","tabs":["edit"]}]'
+      When call open '{"id":"lab","rex_ssh_host":"lab-box"}'
+      The output should equal "focus 12"
+      The status should be success
+    End
+
+    It 'renames the box'\''s old Main to the host'\''s name and shows it'
+      box_sessions '{"session_id":"session:main","label":"Main"}'
+      When call open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      The line 3 should equal "session;rename;session:main;Main (studio-shell);"
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:main;"
+      The output should not include "new;"
+      The status should be success
+    End
+
+    It 'shows the session of that name when the box has it, renaming nothing'
+      box_sessions '{"session_id":"session:main","label":"Main"},{"session_id":"session:cm","label":"Main (studio-shell)"}'
+      When call open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      The line 3 should equal "-C;client:app;do;session.select;session_id=session:cm;"
+      The output should not include "rename"
+      The status should be success
+    End
+
+    It 'makes the session when the box has neither, its name kept whole'
+      box_sessions ''
+      When call open '{"id":"lab","rex_ssh_host":"lab-box","rex_session":"Lab'\''s Main"}'
+      The line 3 should equal "new;Lab's Main;--json;"
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:new;"
+      The status should be success
+    End
+  End
+
   Describe 'dispatch against a scratch server'
     Skip if 'complete-only: starts a real scratch rex server and dispatches into it (130-540 ms each)' spec_complete_only
     rex_missing() { ! command -v rex >/dev/null 2>&1; }
