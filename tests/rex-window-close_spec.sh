@@ -26,7 +26,7 @@ case "$args" in
   *"window ls"*)
     printf '{"session_id":"session:proj","label":"Proj","windows":[]}\n' ;;
   *"client ls"*)
-    printf '{"clients":[{"client_id":"client:app","info":{"kind":"app"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]}]}\n' ;;
+    printf '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]}]}\n' ;;
   *" ls --json"*)
     printf '{"sessions":[{"session_id":"session:proj","label":"Proj"}]}\n' ;;
   *" do "* | *" kill "*) printf '%s\n' "$args" >>"$WC_LOG" ;;
@@ -98,7 +98,7 @@ EOF
     marked() {
       export XDG_RUNTIME_DIR="$WC_TMP/run" WC_WINDOWS=1 WC_MAIN=''
       mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
-      echo client:app >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
+      echo MAC1 >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
       run_close
       [ -e "$XDG_RUNTIME_DIR/rex-window-close/session:proj" ] && echo mark-left || :
     }
@@ -111,7 +111,7 @@ EOF
     marked_other() {
       export XDG_RUNTIME_DIR="$WC_TMP/run"
       mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
-      echo client:gone >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
+      echo MAC2 >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
       run_close
     }
     When call marked_other

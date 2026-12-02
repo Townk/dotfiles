@@ -476,7 +476,7 @@ ql_rx_open_remote_main() {
   local ssh_host="$1" prepare="${2-}" rc=0 label msg line="" prepared=1 pid
   local remote='
     rex=~/.local/bin/rex
-    apps=$($rex client ls --json | jq -r ".clients[]? | select(.info.kind == \"app\" and .connection_state == \"connected\") | .client_id")
+    apps=$($rex client ls --json | jq -r ".clients[]? | select(.info.kind == \"app\" and .connection_state == \"connected\") | [.client_id, .info.label // \"\"] | join(\" \")")
     case $(printf "%s" "$apps" | grep -c .) in
       0) exit 3 ;;
       1) ;;
@@ -493,10 +493,10 @@ ql_rx_open_remote_main() {
       echo ready
       read -r go && [ "$go" = go ] || exit 7
     fi
-    $rex -C "$apps" do session.select "session_id=$sid" >/dev/null || exit $?
+    $rex -C "${apps%% *}" do session.select "session_id=$sid" >/dev/null || exit $?
     marks="${XDG_RUNTIME_DIR:-/tmp}/rex-window-close"
     if [ "${1-}" = hold ]; then
-      mkdir -p "$marks" && printf "%s\n" "$apps" >"$marks/$sid" || :
+      mkdir -p "$marks" && printf "%s\n" "${apps#* }" >"$marks/$sid" || :
     else
       rm -f "$marks/$sid"
     fi

@@ -46,7 +46,7 @@ EOS
 EOS
     cat >"$RH_STATIC/clients.json" <<'EOS'
 {"clients":[
- {"client_id":"client:mac","info":{"kind":"app"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:1","session:2"]},
+ {"client_id":"client:mac","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:1","session:2"]},
  {"client_id":"client:ipad","info":{"kind":"app"},"connection_state":"connected","principal":{"transport":"tailscale"},"session_ids":["session:2"]},
  {"client_id":"client:idle","info":{"kind":"app"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":[]},
  {"client_id":"client:gone","info":{"kind":"app"},"connection_state":"lost","principal":{"transport":"unix"},"session_ids":["session:1"]},
@@ -258,6 +258,12 @@ client:ipad session:2"
       both() { _mux_rx_app_clients --local --session session:2; _mux_rx_app_clients --session session:9 --local; }
       When call both
       The output should equal "client:mac session:2"
+    End
+
+    It 'adds each app'\''s label with --label'
+      When call _mux_rx_app_clients --session session:2 --label
+      The output should equal "client:mac session:2 MAC1
+client:ipad session:2 "
     End
 
     It 'prints nothing, quietly, when the server does not answer'

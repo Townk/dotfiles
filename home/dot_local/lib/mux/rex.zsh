@@ -159,8 +159,10 @@ _mux_rx_session_id() {
     jq -r --arg l "$1" '[.sessions[]? | select(.label == $l) | .session_id] | first // empty'
 }
 
-# _mux_rx_app_clients [--local] [--session SID] — the Rex APPS the server is
-# talking to right now, one "<client id> <session id>" per line. Only a
+# _mux_rx_app_clients [--local] [--session SID] [--label] — the Rex APPS the
+# server is talking to right now, one "<client id> <session id>" per line
+# (with --label, then the app's own label: its machine's name, which a
+# reconnect keeps while the client id changes). Only a
 # CONNECTED app counts: the CLI's own short-lived connections are clients
 # too, and an app that lost its connection stays listed for a while. The
 # session is the one asked for (apps not showing it are left out), otherwise
@@ -170,22 +172,24 @@ _mux_rx_session_id() {
 # Carries a timeout and needs no $REX_SESSION, so it also serves a caller
 # with no pane of its own (the bridge daemon).
 _mux_rx_app_clients() {
-  local here=false sid=""
+  local here=false sid="" lab=false
   while (($#)); do
     case "$1" in
       --local) here=true; shift ;;
       --session) sid="${2-}"; (( $# >= 2 )) && shift 2 || shift ;;
+      --label) lab=true; shift ;;
       *) shift ;;
     esac
   done
   _mux_rx_run --timeout 3s client ls --json 2>/dev/null |
-    jq -r --arg s "$sid" --argjson here "$here" '
+    jq -r --arg s "$sid" --argjson here "$here" --argjson lab "$lab" '
       (.clients? // .)[]?
       | select(.info.kind? == "app" and .connection_state? == "connected")
       | select(($here | not) or .principal.transport? == "unix")
       | (.session_ids // []) as $ids
-      | if $s != "" then select($ids | index($s)) | "\(.client_id) \($s)"
-        else select(($ids | length) > 0) | "\(.client_id) \($ids[0])" end' 2>/dev/null
+      | (if $lab then " \(.info.label // "")" else "" end) as $l
+      | if $s != "" then select($ids | index($s)) | "\(.client_id) \($s)\($l)"
+        else select(($ids | length) > 0) | "\(.client_id) \($ids[0])\($l)" end' 2>/dev/null
 }
 
 # _mux_rx_block_call <block> <method> — a terminal block method (process,

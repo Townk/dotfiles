@@ -40,7 +40,7 @@
 # On a remote host there is no osascript and the server cannot see the
 # app's windows. There a session Quick Launch opened in a window of its own
 # (dispatch-rex.zsh, ql_rx_open_remote_main) is marked instead: the launch
-# leaves the app's client id in $XDG_RUNTIME_DIR/rex-window-close/<session>,
+# leaves the app's label in $XDG_RUNTIME_DIR/rex-window-close/<session>,
 # and that app still showing the session stands for the window checks. A
 # shell that exits from that window leaves it the app's main one, the window
 # `client.window.close` takes from any server (measured).
@@ -77,7 +77,7 @@ should_close() {
     jq -r '.blocks[]?.block_id' 2>/dev/null)" || return 1
   [[ "$blocks" == "$1" ]] || return 1
   if [[ -r "$marks/$sid" ]]; then
-    [[ "$(_mux_rx_app_clients --local --session "$sid" 2>/dev/null)" == "$(<"$marks/$sid") $sid"* ]]
+    [[ $'\n'"$(_mux_rx_app_clients --local --session "$sid" --label 2>/dev/null)"$'\n' == *" $sid $(<"$marks/$sid")"$'\n'* ]]
     return
   fi
   windows="$(osascript -e 'tell application "System Events" to count windows of process "Rex"' 2>/dev/null)"
