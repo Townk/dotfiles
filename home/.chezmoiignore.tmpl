@@ -63,6 +63,9 @@
 {{/* disk-image-view previews macOS disk images via hdiutil; preview's
      dispatcher already gates on Darwin + executable presence. */}}
 .local/libexec/disk-image-view
+{{/* pueued-launch execs Homebrew's pueued and guards a ~/Library pid file;
+     the pueued launchd agent it serves is darwin-only. */}}
+.local/libexec/pueued-launch
 {{/* macOS-only run scripts. Scripts live under .chezmoiscripts/ in the
      source root, and chezmoi strips run_* attributes in the managed name. */}}
 .chezmoiscripts/*-symbols-nerd-font-prompt.sh

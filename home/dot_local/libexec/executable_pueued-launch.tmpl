@@ -1,0 +1,24 @@
+#!/usr/bin/env zsh
+# pueued-launch — start pueued after dropping a stale pid file.
+#
+# The pueued launchd agent (services.toml, keep_alive) runs this. pueued
+# refuses to start while its pid file names ANY live process — it never checks
+# that the process is pueued. macOS has no runtime dir that a reboot clears,
+# so after an unclean shutdown the file survives, the recorded pid gets reused
+# by some unrelated process, and the agent crash-loops on "Pid file already
+# exists" forever. The path is rendered literal, never built from runtime env.
+set -eu
+
+pidfile='{{ .chezmoi.homeDir }}/Library/Application Support/pueue/pueue.pid'
+
+if [[ -f "$pidfile" && ! -L "$pidfile" ]]; then
+  pid=$(<"$pidfile")
+  comm=""
+  [[ "$pid" == <-> ]] && comm=$(ps -o comm= -p "$pid" 2>/dev/null || true)
+  case "$comm" in
+    /opt/homebrew/bin/pueued | pueued) ;;
+    *) /bin/rm -f -- "$pidfile" ;;
+  esac
+fi
+
+exec /opt/homebrew/bin/pueued "$@"

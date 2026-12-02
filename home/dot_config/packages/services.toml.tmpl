@@ -194,7 +194,7 @@ PATH = "~/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/sbin:/usr/s
 # — hence the PATH below.
 [pueued]
 description    = "Job runner daemon (pueue): long-running observable tasks"
-cmd            = ["pueued"]
+cmd            = ["{{ .chezmoi.homeDir }}/.local/libexec/pueued-launch"]
 keep_alive     = true
 run_at_load    = true
 log_path       = "~/.cache/pueued/pueued.log"
