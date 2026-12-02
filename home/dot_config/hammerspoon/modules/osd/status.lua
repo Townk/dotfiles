@@ -9,11 +9,11 @@
 ---   hs -q -c 'require("osd.status").clear()'
 ---   hs -q -c 'require("osd.status").fail("Rex for Mac is not connected")'
 ---
---- Looks like a jobs HUD capsule and sits in its top row, just left of the
---- jobs column, so the two never overlap.
+--- Looks like a jobs HUD capsule and shares its column (osd.stack): below
+--- the jobs already shown, above the ones that start after it.
 
 local osd = require("osd")
-local jobs = require("jobs")
+local stack = require("osd.stack")
 
 local M = {}
 
@@ -27,7 +27,6 @@ local FAIL_BORDER = { red = 1, green = 0.35, blue = 0.35, alpha = 0.9 }
 local PAD_H, PAD_V, ICON_SIZE, LABEL_SIZE, LINE_H = 14, 10, 18, 11.5, 15
 local AUX_W, MAX_LINES = 30, 6
 
-local layout = jobs.layout
 local theme = osd.capsuleTheme
 
 --- @type hs.canvas|nil
@@ -54,6 +53,7 @@ local function drop()
 	stopTimers()
 	state = nil
 	if canvas then
+		stack.remove("status")
 		canvas:delete()
 		canvas = nil
 	end
@@ -72,7 +72,7 @@ local function buildElements(w, h, lines, failed)
 		fillColor = theme.bg,
 		strokeColor = failed and FAIL_BORDER or theme.border,
 		strokeWidth = theme.borderW,
-		roundedRectRadii = { xRadius = layout.h / 4, yRadius = layout.h / 4 },
+		roundedRectRadii = { xRadius = stack.CAPSULE_H / 4, yRadius = stack.CAPSULE_H / 4 },
 	}
 	local icon = osd.resolveNamedIcon(failed and FAIL_ICON or BUSY_ICON)
 	if type(icon) == "table" and icon.type == "glyphIcon" then
@@ -114,7 +114,7 @@ end
 local function paint()
 	if not state then return end
 	local failed = state.kind == "fail"
-	local w = layout.w
+	local w = stack.CAPSULE_W
 	local lines = 1
 	if failed then
 		-- Wrapped height is estimated from the one-line width: getTextDrawingSize
@@ -125,16 +125,9 @@ local function paint()
 		local textWidth = (ok and size and size.w) or (#state.text * 6.5)
 		lines = math.min(MAX_LINES, math.max(1, math.ceil(textWidth * 1.15 / textW)))
 	end
-	local h = math.max(layout.h, 2 * PAD_V + lines * LINE_H)
-	local frame = hs.screen.mainScreen():frame()
-	local rect = {
-		x = frame.x + frame.w - layout.margin - layout.w - layout.gap - w,
-		y = frame.y + layout.margin,
-		w = w,
-		h = h,
-	}
+	local h = math.max(stack.CAPSULE_H, 2 * PAD_V + lines * LINE_H)
 	if not canvas then
-		canvas = hs.canvas.new(rect)
+		canvas = hs.canvas.new({ x = 0, y = 0, w = w, h = h })
 		if not canvas then return end
 		canvas:behavior(hs.canvas.windowBehaviors.canJoinAllSpaces
 			+ hs.canvas.windowBehaviors.stationary)
@@ -148,8 +141,9 @@ local function paint()
 			end
 		end)
 	else
-		canvas:frame(rect)
+		canvas:size({ w = w, h = h })
 	end
+	stack.place("status", canvas, h)
 	canvas:replaceElements(buildElements(w, h, lines, failed))
 	if not canvas:isShowing() then canvas:show() end
 end

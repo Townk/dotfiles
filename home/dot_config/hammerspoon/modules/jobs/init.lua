@@ -37,6 +37,7 @@
 -- automatically when a NEW job starts.
 
 local osd = require("osd")
+local stack = require("osd.stack")
 local classify = require("jobs.classify")
 
 local M = {}
@@ -60,13 +61,10 @@ local GHOST_GRACE = 30 -- pre-first-poll: seconds of silence before a job dir is
 -- pueue's stdout no matter how large, and only ~1KB reaches hs.task.
 local POLL_CMD = "/opt/homebrew/bin/pueue status --json"
 	.. " | /opt/homebrew/bin/jq -c '{tasks: (.tasks | map_values({label: .label, status: .status}))}'"
-local CAP_W, CAP_H, MARGIN, GAP = 300, 56, 12, 8
+local CAP_W, CAP_H = stack.CAPSULE_W, stack.CAPSULE_H
 local PAD_H, ICON_SIZE, LABEL_SIZE = 14, 18, 11.5
 local BAR_H, BAR_SEGS, BAR_GAP, PCT_W = 8, 32, 2, 38
 local CANCEL_W, CANCEL_MARGIN, CANCEL_RESERVE = 24, 12, 30
-
--- The capsule column's geometry, for osd.status to sit beside it.
-M.layout = { w = CAP_W, h = CAP_H, margin = MARGIN, gap = GAP }
 
 local theme = osd.capsuleTheme
 local watcher = nil
@@ -331,13 +329,10 @@ local function buildElements(job, state, now)
 	return elements
 end
 
-local function capsuleFor(id, x, y)
+local function capsuleFor(id)
 	local c = canvases[id]
-	if c then
-		c:topLeft({ x = x, y = y })
-		return c
-	end
-	c = hs.canvas.new({ x = x, y = y, w = CAP_W, h = CAP_H })
+	if c then return c end
+	c = hs.canvas.new({ x = 0, y = 0, w = CAP_W, h = CAP_H })
 	if not c then return nil end
 	c:behavior(hs.canvas.windowBehaviors.canJoinAllSpaces
 		+ hs.canvas.windowBehaviors.stationary)
@@ -366,6 +361,7 @@ end
 local function dropCanvas(id)
 	local c = canvases[id]
 	if c then
+		stack.remove(id)
 		c:delete()
 		canvases[id] = nil
 		hovered[id] = nil
@@ -396,14 +392,12 @@ local function stopAll()
 	emptyScans = 0
 end
 
-local function repaint(job, index, now)
-	local frame = hs.screen.mainScreen():frame()
-	local x = frame.x + frame.w - CAP_W - MARGIN
-	local y = frame.y + MARGIN + (index - 1) * (CAP_H + GAP)
+local function repaint(job, now)
 	local kind = pueueByLabel and pueueByLabel["job:" .. job.id] or nil
 	local state = classify.classify(job, kind, now, STALL_SECS)
-	local c = capsuleFor(job.id, x, y)
+	local c = capsuleFor(job.id)
 	if not c then return end
+	stack.place(job.id, c, CAP_H)
 	local elements = buildElements(job, state, now)
 	-- In-place repaint, :show() only on hidden->visible (osd.progress's
 	-- hard-won pattern; a remove-all/re-show cycle drops frames and asks
@@ -471,7 +465,6 @@ local function tick()
 	local alive = {}
 	local aliveCount = 0
 	local now = os.time()
-	local shown = 0
 	for _, job in ipairs(jobs) do
 		local kind = pueueByLabel and pueueByLabel["job:" .. job.id] or nil
 		local gone = pueueByLabel ~= nil and (kind == nil or kind == "done")
@@ -488,10 +481,7 @@ local function tick()
 		if not gone then
 			alive[job.id] = true
 			aliveCount = aliveCount + 1
-			if not dismissed then
-				shown = shown + 1
-				repaint(job, shown, now)
-			end
+			if not dismissed then repaint(job, now) end
 		end
 	end
 	for id in pairs(canvases) do
