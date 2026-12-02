@@ -133,10 +133,10 @@ Library/**
      (the inverse of the system-package-brew exclusion below). */}}
 .local/bin/system-package-snap
 {{- end }}
-{{ if and (eq .chezmoi.os "linux") $traits.ephemeral -}}
-{{/* The dev-shell has no pueue, so job::start cannot run there and the Rex
-     Jobs session would stay empty — a second session on the box's server
-     that the Mac app would show beside Main. */}}
+{{ if $traits.headless -}}
+{{/* Headless boxes have no pueue (it comes from the Brewfile), so job::start
+     cannot run there and the Rex Jobs session would stay empty — a second
+     session on the box's server that the Mac app would show beside Main. */}}
 .chezmoiscripts/*-rex-jobs-session.sh
 {{- end }}
 {{ if ne .chezmoi.os "linux" -}}
