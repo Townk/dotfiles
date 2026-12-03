@@ -1,18 +1,21 @@
 -- rexwin.decide — what to do with a Rex window Quick Launch opened for a
--- remote session, from window titles alone (no hs.* dependency, so the
--- spec runs it headless).
+-- remote session, from its title alone (no hs.* dependency, so the spec
+-- runs it headless).
 --
--- A Rex window title is "<tab> - <session label>". When the remote
--- session's last shell exits, Rex shows another session in that window,
--- in practice one another window already shows. That is the one case the
--- window is closed. A window switched to a session no other window shows
--- was repurposed by the user: it is forgotten, never closed.
-
+-- A Rex window title is "<tab> - <session label>"; a session with no tabs
+-- left shows its bare label. The window was opened for that one remote
+-- session, so once its title names another session, or the session's bare
+-- label (it ended in place, empty), the session is gone from it: the
+-- window is closed. Closing a window ends no session.
 local M = {}
 
--- Consecutive checks without the session's suffix before acting: a title
+-- Consecutive checks without the session's suffix before closing: a title
 -- can blink while a tab is renamed or the host reconnects.
 M.MISSES = 2
+
+-- Consecutive checks without the session's suffix, and naming no other
+-- session, before the window is forgotten (left open).
+M.PATIENCE = 30
 
 local function shows(title, label)
   local suffix = " - " .. label
@@ -24,14 +27,13 @@ function M.labelOf(title)
   return title and title:match("^.* %- (.-)$") or nil
 end
 
--- decide(label, title, others, misses) -> action, misses
+-- decide(label, title, misses) -> action, misses
 --   label:  the remote session the window was opened for
 --   title:  the window's title now, nil when the window is gone
---   others: the titles of every other Rex window
 --   misses: consecutive checks so far without the suffix
 -- action is "keep" (shows it), "wait" (not yet sure), "close", or "drop"
 -- (stop tracking the window, leave it be).
-function M.decide(label, title, others, misses)
+function M.decide(label, title, misses)
   if title == nil then
     return "drop", 0
   end
@@ -39,19 +41,11 @@ function M.decide(label, title, others, misses)
     return "keep", 0
   end
   misses = (misses or 0) + 1
-  if misses < M.MISSES then
-    return "wait", misses
-  end
   local now = M.labelOf(title)
-  if now == nil then
-    return "wait", misses
+  if title == label or (now ~= nil and now ~= label) then
+    return misses >= M.MISSES and "close" or "wait", misses
   end
-  for _, other in ipairs(others or {}) do
-    if shows(other, now) then
-      return "close", misses
-    end
-  end
-  return "drop", misses
+  return misses >= M.PATIENCE and "drop" or "wait", misses
 end
 
 return M

@@ -17,6 +17,7 @@ case "$args" in
     # Once the window is closed the pane is gone, as it is when the shell
     # finishes exiting.
     grep -q client.window.close "$WC_LOG" 2>/dev/null && WC_BLOCKS=''
+    [ -e "$WC_LOG.gone" ] && WC_BLOCKS=''
     printf '{"blocks":['; sep=''
     for b in $WC_BLOCKS; do printf '%s{"block_id":"%s"}' "$sep" "$b"; sep=','; done
     printf ']}\n' ;;
@@ -114,6 +115,25 @@ EOF
     marked_here() { export REX_WINDOW_CLOSE_LABEL=BOX; mark MAC1; run_close; }
     When call marked_here
     The output should equal ''
+  End
+
+  # Rex can keep such a session alive and empty in the other Mac's window,
+  # whose title then never names another session.
+  It 'still ends a session another Mac marked once its last pane has gone'
+    reaped_marked() {
+      export REX_WINDOW_CLOSE_LABEL=BOX
+      mark MAC1
+      run_close >/dev/null
+      : >"$WC_LOG.gone"
+      i=0
+      while [ $i -lt 200 ] && ! grep -q 'kill session:proj' "$WC_LOG" 2>/dev/null; do
+        sleep 0.01; i=$((i + 1))
+      done
+      cat "$WC_LOG"
+    }
+    When call reaped_marked
+    The output should include 'kill session:proj'
+    The output should not include 'client.window.close'
   End
 
   It 'closes through the marked app when the mark is this machine'\''s own'

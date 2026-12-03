@@ -11,36 +11,46 @@ Describe 'rexwin decide'
       "$MODDIR" "$MODDIR" "$1" > "$SHELLSPEC_TMPBASE/rexwin.lua"
     nvim --headless -u NONE -l "$SHELLSPEC_TMPBASE/rexwin.lua" 2>&1
   }
-  # step <title> <others> <misses> — "<action> <misses>"
-  step() { lua "table.concat({d.decide(\"Main (box)\", $1, $2, $3)}, \" \")"; }
+  # step <title> <misses> — "<action> <misses>"
+  step() { lua "table.concat({d.decide(\"Main (box)\", $1, $2)}, \" \")"; }
 
   It 'keeps a window that still shows its session, whatever the tab'
-    When call step '"vim notes - Main (box)"' '{}' 1
+    When call step '"vim notes - Main (box)"' 1
     The output should equal 'keep 0'
   End
 
   It 'waits out a single check without the session'
-    When call step '"zsh - Main"' '{"edit - Main"}' 0
+    When call step '"zsh - Main"' 0
     The output should equal 'wait 1'
   End
 
-  It 'closes once the session is gone and the window fell back to one another window shows'
-    When call step '"zsh - Main"' '{"edit - Main"}' 1
+  It 'closes once the window has named another session for two checks'
+    When call step '"zsh - Main"' 1
     The output should equal 'close 2'
   End
 
-  It 'forgets, never closes, a window switched to a session no other window shows'
-    When call step '"zsh - Jobs"' '{"edit - Main"}' 1
-    The output should equal 'drop 2'
+  It 'closes a window switched to a session no other window shows'
+    When call step '"zsh - Jobs"' 1
+    The output should equal 'close 2'
+  End
+
+  It 'closes a window whose session ended in place, showing its bare label'
+    When call step '"Main (box)"' 1
+    The output should equal 'close 2'
   End
 
   It 'keeps waiting while the title names no session'
-    When call step '"Rex"' '{"edit - Main"}' 5
+    When call step '"Rex"' 5
     The output should equal 'wait 6'
   End
 
+  It 'forgets a window whose title names no session for too long'
+    When call step '""' 29
+    The output should equal 'drop 30'
+  End
+
   It 'forgets a window that is gone'
-    When call step 'nil' '{"edit - Main"}' 1
+    When call step 'nil' 1
     The output should equal 'drop 0'
   End
 

@@ -8,7 +8,8 @@
 -- (ql_rx_open_workspace_window) registers each such window as one file in
 -- REGISTRY, named after the hs window id and holding "<session label>\t<ssh
 -- host>". A 1 s check runs while the registry has entries; rexwin.decide
--- says what to do with each window. Only registered windows are touched.
+-- says what to do with each window. Only registered windows are touched. A
+-- close the app refuses is tried again for a few checks, then given up.
 
 local decide = require("rexwin.decide")
 
@@ -18,10 +19,12 @@ local STATE = os.getenv("XDG_STATE_HOME") or (os.getenv("HOME") .. "/.local/stat
 local REGISTRY = STATE .. "/rex-window-close/windows"
 local BUNDLE = "com.superlogical.rex"
 local TICK_SECS = 1
+local CLOSE_TRIES = 5
 
 local watcher = nil
 local timer = nil
 local misses = {} -- window id -> consecutive checks without its session
+local tries = {} -- window id -> close attempts that did not close it
 
 local function entries()
   local out = {}
@@ -48,6 +51,7 @@ end
 local function forget(e, why)
   os.remove(e.file)
   misses[e.id] = nil
+  tries[e.id] = nil
   print(string.format("rexwin: %s window %d (%s)", why, e.id, e.label))
 end
 
@@ -62,6 +66,7 @@ local function tick()
   local list = entries()
   if #list == 0 then
     misses = {}
+    tries = {}
     stop()
     return
   end
@@ -74,20 +79,18 @@ local function tick()
     end
   end
   for _, e in ipairs(list) do
-    local others = {}
-    for id, t in pairs(titles) do
-      if id ~= e.id then
-        others[#others + 1] = t
-      end
-    end
     local action
-    action, misses[e.id] = decide.decide(e.label, titles[e.id], others, misses[e.id])
+    action, misses[e.id] = decide.decide(e.label, titles[e.id], misses[e.id])
     if action == "close" then
       local w = hs.window.get(e.id)
-      if w then
-        w:close()
+      if w and w:close() then
+        forget(e, "closed")
+      else
+        tries[e.id] = (tries[e.id] or 0) + 1
+        if tries[e.id] >= CLOSE_TRIES then
+          forget(e, "close failed")
+        end
       end
-      forget(e, "closed")
     elseif action == "drop" then
       forget(e, "forgot")
     end
@@ -117,6 +120,7 @@ function M.cleanup()
   end
   stop()
   misses = {}
+  tries = {}
 end
 
 M._tick = tick

@@ -59,6 +59,7 @@ fi
 source "${MUX_LIB:-$HOME/.local/lib}/mux.zsh"
 _mux_rx_bin >/dev/null 2>&1 || exit 0
 marks="$XDG_RUNTIME_DIR/rex-window-close"
+self="${0:A}"
 
 # Set by resolve: the session's real id and its label. <session> may be
 # anything that names it to the CLI — inside a pane $REX_SESSION holds the
@@ -72,15 +73,25 @@ resolve() {
   [[ -n "$sid" && -n "$label" ]]
 }
 
-# should_close <block> — the checks above, after resolve.
-should_close() {
-  local blocks windows main
+# only_pane <block> — the block is its session's only one, after resolve.
+only_pane() {
+  local blocks
   blocks="$(_mux_rx_run --timeout 2s block ls -s "$sid" --json 2>/dev/null |
     jq -r '.blocks[]?.block_id' 2>/dev/null)" || return 1
-  [[ "$blocks" == "$1" ]] || return 1
-  if [[ -r "$marks/$sid" ]]; then
-    [[ "$(<"$marks/$sid")" == "${REX_WINDOW_CLOSE_LABEL-$(scutil --get ComputerName 2>/dev/null)}" ]] || return 1
-  fi
+  [[ "$blocks" == "$1" ]]
+}
+
+# foreign — the session is marked by another Mac's Quick Launch.
+foreign() {
+  [[ -r "$marks/$sid" &&
+    "$(<"$marks/$sid")" != "${REX_WINDOW_CLOSE_LABEL-$(scutil --get ComputerName 2>/dev/null)}" ]]
+}
+
+# should_close <block> — the checks above, after resolve.
+should_close() {
+  local windows main
+  only_pane "$1" || return 1
+  foreign && return 1
   windows="$(osascript -e 'tell application "System Events" to count windows of process "Rex"' 2>/dev/null)"
   (( ${windows:-0} > 1 )) || return 1
   main="$(osascript -e 'tell application "System Events" to tell process "Rex" to get name of (first window whose value of attribute "AXMain" is true)' 2>/dev/null)"
@@ -157,25 +168,33 @@ case "${1:-}" in
     ;;
 esac
 
+# reap_later — once its last pane has gone, the session is killed: Rex does
+# not always end it when that pane closes, and can keep it alive and EMPTY
+# (no tabs, no panes), listed in the sidebar for good — with its window
+# gone first, or shown in another Mac's window (measured). The job outlives
+# this shell's exit (and the HUP that comes with it), and gives up after
+# 10 s. A session that ended on its own makes `block ls` fail, which ends
+# the job too. On Linux the pane stays open as long as anything holds its
+# terminal, and zsh holds one of its own, even in a subshell or a new zsh in
+# the same session (measured), so there the job runs in a session of its
+# own. macOS has no setsid, and needs none.
+reap_later() {
+  if (( $+commands[setsid] )); then
+    setsid -f zsh "$self" --reap "$sid" </dev/null >/dev/null 2>&1
+  else
+    zsh "$self" --reap "$sid" </dev/null >/dev/null 2>&1 &!
+  fi
+}
+
 session="${1:?usage: rex-window-close <session> <block>}"
 block="${2:?usage: rex-window-close <session> <block>}"
 resolve "$session" || exit 0
-should_close "$block" || exit 0
+if ! should_close "$block"; then
+  # Another Mac's window: that Mac closes it once the session has ended.
+  foreign && only_pane "$block" && reap_later
+  exit 0
+fi
 close_window || exit 0
 rm -f -- "$marks/$sid"
-
-# With its window gone first, the session is not always ended when the pane
-# then closes: Rex can keep it alive and EMPTY (no tabs, no panes), listed
-# in the sidebar for good. So once its last pane has gone, it is killed —
-# by a job that outlives this shell's exit (and the HUP that comes with
-# it), and gives up after 10 s. A session that ended on its own makes
-# `block ls` fail, which ends the job too. On Linux the pane stays open as
-# long as anything holds its terminal, and zsh holds one of its own, even
-# in a subshell or a new zsh in the same session (measured), so there the
-# job runs in a session of its own. macOS has no setsid, and needs none.
-if (( $+commands[setsid] )); then
-  setsid -f zsh "${0:A}" --reap "$sid" </dev/null >/dev/null 2>&1
-else
-  zsh "${0:A}" --reap "$sid" </dev/null >/dev/null 2>&1 &!
-fi
+reap_later
 exit 0
