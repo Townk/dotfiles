@@ -7,7 +7,7 @@ Describe 'rex-window-close'
     WC_TMP=$(mktemp -d)
     export REX_WINDOW_CLOSE_POLL=0.01 REX_WINDOW_CLOSE_SETTLE=0
     export WC_LOG="$WC_TMP/log" WC_BLOCKS='block:me' WC_WINDOWS=2 WC_MAIN='zsh ~ - Proj'
-    export WC_LAST_EXIT='{"exit_code":0}'
+    export WC_LAST_EXIT='{"exit_code":0}' REX_WINDOW_CLOSE_LOG="$WC_TMP/tell.log"
     mkdir -p "$WC_TMP/bin"
     cat >"$WC_TMP/bin/rex" <<'EOF'
 #!/bin/sh
@@ -50,7 +50,7 @@ EOF
     export MUX_REX_BIN="$WC_TMP/bin/rex"
     PATH="$WC_TMP/bin:$PATH"
   }
-  cleanup() { rm -rf "$WC_TMP"; unset REX_WINDOW_CLOSE_POLL REX_WINDOW_CLOSE_SETTLE WC_LAST_EXIT MUX_REX_BIN WC_LOG WC_BLOCKS WC_WINDOWS WC_MAIN WC_CLIENTS REX_WINDOW_CLOSE_LABEL WC_LABEL WC_NO_OPEN; }
+  cleanup() { rm -rf "$WC_TMP"; unset REX_WINDOW_CLOSE_LOG REX_WINDOW_CLOSE_POLL REX_WINDOW_CLOSE_SETTLE WC_LAST_EXIT MUX_REX_BIN WC_LOG WC_BLOCKS WC_WINDOWS WC_MAIN WC_CLIENTS REX_WINDOW_CLOSE_LABEL WC_LABEL WC_NO_OPEN; }
   BeforeEach 'setup'
   AfterEach 'cleanup'
 
@@ -153,10 +153,22 @@ EOF
     The output should include 'open hammerspoon://rexwin-close?session=Main%20%28box%29'
   End
 
+  It 'logs each request it sends'
+    logged() { export REX_WINDOW_CLOSE_LABEL=BOX WC_LABEL='Main (box)'; mark MAC1; run_close >/dev/null; cat "$REX_WINDOW_CLOSE_LOG"; }
+    When call logged
+    The output should match pattern '????-??-??T??:??:??Z open=yes rc=0 session=Main (box)'
+  End
+
   It 'tells no Mac with a rex that has no open'
     untold() { export REX_WINDOW_CLOSE_LABEL=BOX WC_NO_OPEN=1; mark MAC1; run_close; }
     When call untold
     The output should not include 'open'
+  End
+
+  It 'logs a request it could not send'
+    unsent() { export REX_WINDOW_CLOSE_LABEL=BOX WC_NO_OPEN=1; mark MAC1; run_close >/dev/null; cat "$REX_WINDOW_CLOSE_LOG"; }
+    When call unsent
+    The output should match pattern '*Z open=no rc=- session=Proj'
   End
 
   It 'tells no Mac while other panes remain'
@@ -166,7 +178,8 @@ EOF
   End
 
   It 'tells no Mac about a window it closes itself'
-    When call run_close
+    unlogged() { run_close; cat "$REX_WINDOW_CLOSE_LOG" 2>/dev/null || :; }
+    When call unlogged
     The output should not include 'open'
   End
 
@@ -183,8 +196,7 @@ EOF
   End
 
   # The zsh exit hook: Ctrl-C or Ctrl-\ pressed while it runs must not cut
-  # the helper short, and the shell's own traps are back afterwards. (zsh
-  # resets Ctrl-Z's TSTP for every child, so only the shell ignores that.)
+  # the helper short, and the shell's own traps are back afterwards.
   It 'runs the helper with INT and QUIT ignored, then restores the traps'
     hook() {
       mkdir -p "$WC_TMP/cfg/mux/scripts"
@@ -198,6 +210,28 @@ EOF
     When call hook
     The line 1 should equal 'IGNORE IGNORE'
     The line 2 should equal 'traps:'
+  End
+
+  # The hook as a shell really exits: an interactive zsh on a pty, ended by
+  # `exit` or by Ctrl-D (script(1) sends it once its input is spent).
+  exit_shell() {
+    mkdir -p "$WC_TMP/cfg/mux/scripts" "$WC_TMP/zdot"
+    printf '#!/bin/sh\necho "called $*" >>"%s"\n' "$WC_LOG" >"$WC_TMP/cfg/mux/scripts/rex-window-close"
+    chmod +x "$WC_TMP/cfg/mux/scripts/rex-window-close"
+    echo "source '$SHELLSPEC_PROJECT_ROOT/home/dot_config/zsh/functions.d/rex-window-close.sh'" >"$WC_TMP/zdot/.zshrc"
+    printf "$1" | ZDOTDIR="$WC_TMP/zdot" XDG_CONFIG_HOME="$WC_TMP/cfg" REX_SESSION=block:me REX_BLOCK=block:me TMUX='' \
+      with_tty zsh -o no_global_rcs -i >/dev/null 2>&1
+    cat "$WC_LOG"
+  }
+
+  It 'runs the helper when the shell ends with exit'
+    When call exit_shell 'exit\n'
+    The output should equal 'called block:me block:me'
+  End
+
+  It 'runs the helper when the shell ends with Ctrl-D'
+    When call exit_shell ''
+    The output should equal 'called block:me block:me'
   End
 
   # A Quick Launch command ending: its pane was kept open, and the watcher

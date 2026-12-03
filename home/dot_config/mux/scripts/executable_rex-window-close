@@ -193,15 +193,20 @@ reap_later() {
 
 # tell_mac — hammerspoon://rexwin-close?session=<label>, opened by the app
 # that owns this pane. Does not wait for the Mac. An older rex has no `open`,
-# and answers `open --help` with its general help, exit 0.
+# and answers `open --help` with its general help, exit 0. Each request is a
+# line of $XDG_STATE_HOME/rex-window-close/tell.log.
 tell_mac() {
-  local c enc=""
-  [[ "$(_mux_rx_run open --help 2>/dev/null)" == *"rex open "* ]] || return 0
-  local LC_ALL=C
-  for c in ${(s::)label}; do
-    if [[ "$c" == [A-Za-z0-9._~-] ]]; then enc+="$c"; else enc+="$(printf '%%%02X' "'$c")"; fi
-  done
-  _mux_rx_run --timeout 2s open "hammerspoon://rexwin-close?session=$enc" >/dev/null 2>&1
+  local c enc="" open=no rc=- log="${REX_WINDOW_CLOSE_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/rex-window-close/tell.log}"
+  if [[ "$(_mux_rx_run open --help 2>/dev/null)" == *"rex open "* ]]; then
+    local LC_ALL=C
+    for c in ${(s::)label}; do
+      if [[ "$c" == [A-Za-z0-9._~-] ]]; then enc+="$c"; else enc+="$(printf '%%%02X' "'$c")"; fi
+    done
+    _mux_rx_run --timeout 2s open "hammerspoon://rexwin-close?session=$enc" >/dev/null 2>&1
+    rc=$? open=yes
+  fi
+  mkdir -p -- "${log:h}" &&
+    print -r -- "$(date -u +%Y-%m-%dT%H:%M:%SZ) open=$open rc=$rc session=$label" >>"$log"
 }
 
 session="${1:?usage: rex-window-close <session> <block>}"
