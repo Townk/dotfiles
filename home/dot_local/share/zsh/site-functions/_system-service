@@ -45,10 +45,15 @@ _system-service() {
       ;;
     cmdargs)
       case "$words[1]" in
-        start|stop|restart|info)
+        start|info)
           # Per-subcommand --help short-circuits in the script BEFORE the
           # name is looked up, so we offer the help flag alongside names.
           _arguments $help_flag \
+            ':service:__system-service-all-names'
+          ;;
+        stop|restart)
+          _arguments $help_flag \
+            '--force[act even with open work (skip the restart_check question)]' \
             ':service:__system-service-all-names'
           ;;
         restart-for)

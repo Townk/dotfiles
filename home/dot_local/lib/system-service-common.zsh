@@ -78,13 +78,15 @@ svc::ensure_dirs() {
 
 # svc::matching <pkg>
 # Print declared service names whose top-level key OR cmd[0] basename
-# matches <pkg>. Adopted entries (no cmd) match by key only. Used by
-# `system-service restart-for` to map an upgraded package name back to the
-# services it owns.
+# matches <pkg>. Adopted entries (no cmd) match by key only; entries with
+# companions (`with`) never match — the app that installed them restarts them
+# on its own upgrades. Used by `system-service restart-for` to map an
+# upgraded package name back to the services it owns.
 svc::matching() {
   local pkg="$1"
   svc::toml_json | jq -r --arg p "$pkg" '
     to_entries[]
+    | select(.value | has("with") | not)
     | select(
         .key == $p
         or ((.value.cmd[0] // "") | split("/") | .[length-1] == $p)

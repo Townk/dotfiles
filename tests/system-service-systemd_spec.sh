@@ -48,7 +48,7 @@ STUB
     export PATH="$STUB_DIR:$PATH"
   }
   cleanup() {
-    unset STUB_SHOW STUB_SHOW_RC STUB_ENABLED STUB_CALLS
+    unset STUB_SHOW STUB_SHOW_RC STUB_ENABLED STUB_CALLS CHECK_RC CHECK_OUT
   }
   BeforeEach 'setup'
   AfterEach 'cleanup'
@@ -320,6 +320,136 @@ TOML
     End
   End
 
+  Describe 'adopted with companions (with = [...])'
+    # $CHECK_RC / $CHECK_OUT drive the restart_check stub: 0 = nothing open.
+    write_companions() {
+      cat >"$SVCFILE" <<'TOML'
+[srv]
+unit = "srv.socket"
+with = ["srv.service"]
+restart_check = ["sh", "-c", 'printf "%s" "$CHECK_OUT"; exit "${CHECK_RC:-0}"']
+TOML
+    }
+    inactive() { export STUB_SHOW="$(printf 'LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0')"; }
+    restart_no_tty() { zsh -f "$SYSTEMD_BIN" restart "$@" </dev/null; }
+
+    It 'start starts the socket and enables nothing'
+      Skip if 'complete-only: a whole start through the script: manifest parse, a handful of systemctl calls (95-260 ms)' spec_complete_only
+      write_companions; inactive
+      When run zsh -f "$SYSTEMD_BIN" start srv
+      The status should be success
+      The output should include "started srv.socket"
+      The contents of file "$STUB_CALLS" should include "--user start -- srv.socket"
+      The contents of file "$STUB_CALLS" should not include "enable"
+      The contents of file "$STUB_CALLS" should not include "srv.service"
+    End
+
+    It 'stop with nothing open stops socket and server in one call, disabling nothing'
+      write_companions
+      export STUB_ENABLED=yes
+      When run zsh -f "$SYSTEMD_BIN" stop srv </dev/null
+      The status should be success
+      The output should include "stopped srv.socket srv.service"
+      The contents of file "$STUB_CALLS" should include "--user stop -- srv.socket srv.service"
+      The contents of file "$STUB_CALLS" should not include "disable"
+      The contents of file "$STUB_CALLS" should not include "is-enabled"
+    End
+
+    It 'stop with sessions open and no terminal refuses, naming --force'
+      write_companions
+      export CHECK_RC=1 CHECK_OUT="sess-a"
+      When run zsh -f "$SYSTEMD_BIN" stop srv </dev/null
+      The status should be failure
+      The stderr should include "sess-a"
+      The stderr should include "pass --force to stop"
+      The path "$STUB_CALLS" should not be exist
+    End
+
+    It 'stop --force with sessions open stops without asking'
+      write_companions
+      export CHECK_RC=1 CHECK_OUT="sess-a"
+      When run zsh -f "$SYSTEMD_BIN" stop --force srv </dev/null
+      The status should be success
+      The output should include "stopped srv.socket srv.service"
+      The contents of file "$STUB_CALLS" should include "--user stop -- srv.socket srv.service"
+    End
+
+    It 'restart with nothing open restarts only the server, keeping the socket'
+      Skip if 'complete-only: a whole restart through the script: manifest parse, restart_check, two systemctl calls (~190 ms)' spec_complete_only
+      write_companions
+      When run restart_no_tty srv
+      The status should be success
+      The output should include "restarted srv.service"
+      The contents of file "$STUB_CALLS" should include "--user restart -- srv.service"
+      The contents of file "$STUB_CALLS" should not include "restart -- srv.socket"
+      The contents of file "$STUB_CALLS" should not include " stop "
+    End
+
+    It 'restart with sessions open and no terminal refuses, naming --force'
+      write_companions
+      export CHECK_RC=1 CHECK_OUT="sess-a"
+      When run restart_no_tty srv
+      The status should be failure
+      The stderr should include "sess-a"
+      The stderr should include "--force"
+      The path "$STUB_CALLS" should not be exist
+    End
+
+    It 'restart treats a failed check as sessions possibly open'
+      write_companions
+      export CHECK_RC=2 CHECK_OUT=""
+      When run restart_no_tty srv
+      The status should be failure
+      The stderr should include "could not check"
+    End
+
+    It 'restart --force with sessions open restarts the server without asking'
+      Skip if 'complete-only: a whole restart through the script: manifest parse, two systemctl calls (~160 ms)' spec_complete_only
+      write_companions
+      export CHECK_RC=1 CHECK_OUT="sess-a"
+      When run restart_no_tty --force srv
+      The status should be success
+      The output should include "restarted srv.service"
+      The contents of file "$STUB_CALLS" should include "--user restart -- srv.service"
+    End
+
+    It 'list shows the companion unit on its own row'
+      Skip if 'complete-only: the script reads the manifest and asks systemctl about every entry (95-115 ms)' spec_complete_only
+      write_companions; inactive
+      When run zsh -f "$SYSTEMD_BIN" list
+      The line 1 of output should equal "$(printf 'srv\tstopped\t%s\t%s/srv.socket' "$(id -un)" "$SYSTEMD_USER_DIR")"
+      The line 2 of output should equal "$(printf 'srv (srv.service)\tstopped\t%s\t%s/srv.service' "$(id -un)" "$SYSTEMD_USER_DIR")"
+    End
+
+    It 'info shows the companion and asks systemctl about both units'
+      Skip if 'complete-only: the script reads the manifest and asks systemctl about every entry (95-115 ms)' spec_complete_only
+      write_companions; inactive
+      When run zsh -f "$SYSTEMD_BIN" info srv
+      The output should include "with:     srv.service (stopped)"
+      The contents of file "$STUB_CALLS" should include "-- srv.socket srv.service"
+    End
+
+    It 'sync starts an inactive socket, enables nothing and never runs the check'
+      Skip if 'complete-only: a whole sync through the script: every entry parsed, rendered and compared (~280 ms)' spec_complete_only
+      write_companions; inactive
+      export CHECK_RC=1 CHECK_OUT="sess-a"
+      When run zsh -f "$SYSTEMD_BIN" sync </dev/null
+      The status should be success
+      The output should include "Syncing"
+      The contents of file "$STUB_CALLS" should include "--user start -- srv.socket"
+      The contents of file "$STUB_CALLS" should not include "enable"
+      The contents of file "$STUB_CALLS" should not include "restart"
+      The contents of file "$STUB_CALLS" should not include "srv.service"
+    End
+
+    It 'matching never offers it to restart-for'
+      write_companions
+      When run zsh -f "$SYSTEMD_BIN" matching srv
+      The status should be success
+      The output should equal ""
+    End
+  End
+
   Describe 'render (full golden)'
     It 'renders the demo entry byte-exactly'
       Skip if 'complete-only: a whole render: the script parses the manifest with yq and jq, field by field (~95 ms of production forks)' spec_complete_only
@@ -393,5 +523,37 @@ GOLD
       The path "$SYSTEMD_USER_DIR/com.system-service.ghost.service" should not be exist
       The path "$SYSTEMD_USER_DIR/clipboard-bridge.socket" should be file
     End
+  End
+End
+
+Describe 'services.toml.tmpl rex entry'
+  SRC="$SHELLSPEC_PROJECT_ROOT/home"
+  no_chezmoi() { ! command -v chezmoi >/dev/null 2>&1; }
+  Skip if 'chezmoi unavailable' no_chezmoi
+
+  # render_rex <os> → the rendered [rex] section as JSON ("null" when absent)
+  render_rex() {
+    local cz
+    cz="$(mktemp -d "$SHELLSPEC_TMPBASE/services-tmpl.XXXXXX")"
+    mkdir -p "$cz/dest"
+    printf '[data]\n    profile = "server"\n    secretsSlot = ""\n    [data.pi]\n        [data.pi.devExtensions]\n            pi-cockpit = ""\n            pi-plannotator-bridge = ""\n' >"$cz/chezmoi.toml"
+    unset CHEZMOI_PROFILE
+    chezmoi --config "$cz/chezmoi.toml" --source "$SRC" --destination "$cz/dest" \
+      --override-data "{\"chezmoi\":{\"os\":\"$1\"}}" execute-template \
+      <"$SRC/dot_config/packages/services.toml.tmpl" |
+      yq -p toml -o json '.rex' | jq -c '.'
+  }
+
+  It 'declares rex on headless Linux as the socket with the server as companion'
+    When call render_rex linux
+    The output should include '"unit":"rex.socket"'
+    The output should include '"with":["rex.service"]'
+    The output should include '"restart_check":["sh","-c"'
+    The output should include 'ls --json'
+  End
+
+  It 'does not declare rex on macOS'
+    When call render_rex darwin
+    The output should equal "null"
   End
 End

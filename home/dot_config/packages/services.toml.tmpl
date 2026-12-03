@@ -41,6 +41,20 @@
 # cleanup" (removing a section boots-out/stops and deletes the generated
 # artifact on the next sync) applies to rendered entries only — adopted
 # files are untouchable.
+#
+# Linux-only keys:
+#   with          = ["x.service"]  adopted only: companion units the primary
+#                                  `unit` activates, installed and set up to
+#                                  start at boot by their app. Nothing here
+#                                  enables or disables them; stop stops all
+#                                  together; restart restarts the companions
+#                                  only (the primary keeps listening); sync
+#                                  only starts the primary; restart-for skips.
+#   restart_check = ["cmd", ...]   exit 0 iff a stop or restart is safe;
+#                                  otherwise its stdout lists the work they
+#                                  would end. stop/restart then ask y/N on a
+#                                  TTY, refuse elsewhere; `--force` skips.
+#                                  sync never runs it (it never stops).
 
 {{ if eq .profile "personal" -}}
 # Add personal-only services
@@ -382,6 +396,18 @@ description = "Trusted local clipboard file-authority endpoint"
 [gpg-forward-socketdir]
 unit = "gpg-forward-socketdir.service"
 description = "gpg-agent SSH forwarding provisioning (oneshot)"
+
+# rex — the Rex server. `rex server install` writes rex.socket + rex.service
+# and enables the socket; run_after_58-install-rex installs and upgrades it.
+# This entry only gives it the usual start/stop/restart/status. Restarting
+# the socket while the server runs deletes server.sock, so restart touches
+# rex.service alone; stop and restart ask first while sessions are open
+# (both end them).
+[rex]
+unit          = "rex.socket"
+with          = ["rex.service"]
+description   = "Rex server (socket-activated)"
+restart_check = ["sh", "-c", 'rex="$HOME/.local/bin/rex"; out=$("$rex" --autostart=false ls --json) || exit 1; case $out in *\"session_id\"*) "$rex" --autostart=false ls; exit 1 ;; *\"sessions\"*) exit 0 ;; esac; exit 1']
 
 # Rendered Linux services (cmd = [...]) go here as rack hosts arrive.
 {{- end }}

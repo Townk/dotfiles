@@ -72,6 +72,20 @@ STUB
     The contents of file "$STUB_CALLS" should include "systemd restart svc-systemd"
   End
 
+  It 'on Linux, restart --force reaches the systemd worker'
+    export SERVICE_OS=Linux
+    When run zsh -f "$DISPATCHER" restart svc-systemd --force
+    The status should be success
+    The contents of file "$STUB_CALLS" should include "systemd restart --force svc-systemd"
+  End
+
+  It 'on Linux, stop --force reaches the systemd worker'
+    export SERVICE_OS=Linux
+    When run zsh -f "$DISPATCHER" stop --force svc-systemd
+    The status should be success
+    The contents of file "$STUB_CALLS" should include "systemd stop --force svc-systemd"
+  End
+
   It 'on Linux, restart-for restarts a running matched service'
     export SERVICE_OS=Linux
     When run zsh -f "$DISPATCHER" restart-for svc-systemd

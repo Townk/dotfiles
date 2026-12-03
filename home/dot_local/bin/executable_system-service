@@ -20,8 +20,8 @@
 #   system-service                 # alias for `list`
 #   system-service list
 #   system-service start   <name>
-#   system-service stop    <name>
-#   system-service restart <name>
+#   system-service stop    [--force] <name>
+#   system-service restart [--force] <name>
 #   system-service info    <name>
 #   system-service sync
 #   system-service restart-for <pkg>...   # internal — see above
@@ -54,8 +54,8 @@ Usage:
   system-service                       alias for \`list\`
   system-service list                  show all services (manifest + brew)
   system-service start   <name>        start a service
-  system-service stop    <name>        stop a service
-  system-service restart <name>        restart a service
+  system-service stop    [--force] <name>  stop a service
+  system-service restart [--force] <name>  restart a service
   system-service info    <name>        show manifest + backend/brew detail
   system-service sync                  reconcile manifest services with services.toml
   system-service restart-for <pkg>...  internal: restart services tied to <pkg>
@@ -93,6 +93,11 @@ For manifest services, \`start\` writes the unit (re-rendered from the TOML
 entry), bootstraps/enables it, and ensures any working_dir / log_path /
 error_log_path directories exist. \`stop\` tears the unit down. \`restart\` is
 \`stop\` + \`start\`.
+
+On Linux, an entry with companion units (\`with\`) is started and stopped
+without touching its boot setup, and \`restart\` restarts only the companions.
+An entry with a \`restart_check\` asks before a stop or restart that would end
+open work, and refuses without a terminal; \`$1 --force <name>\` skips that.
 EOF
       ;;
     info)
@@ -158,9 +163,10 @@ is_brew_service() {
   system-service-brew names | grep -Fxq "$1"
 }
 
-# route <verb> <name> — dispatch a lifecycle verb to the right worker
+# route <verb> <name> [flag...] — dispatch a lifecycle verb to the right worker
 route() {
   local verb="$1" name="$2"
+  shift 2
   local in_manifest=0 in_brew=0
   is_manifest_service "$name" && in_manifest=1
   if ((HAVE_BREW)); then
@@ -170,9 +176,9 @@ route() {
   if ((HAVE_BREW && in_manifest && in_brew)); then
     die "service '$name' is declared in BOTH services.toml AND brew services. Remove one."
   elif ((in_manifest)); then
-    "system-service-$MANIFEST_WORKER" "$verb" "$name"
+    "system-service-$MANIFEST_WORKER" "$verb" "$@" "$name"
   elif ((HAVE_BREW && in_brew)); then
-    system-service-brew "$verb" "$name"
+    system-service-brew "$verb" "$@" "$name"
   else
     die "unknown service: $name"
   fi
@@ -292,11 +298,16 @@ main() {
         usage_for "$cmd"
         exit 0
       }
+      local -a flags
+      if [[ "$cmd" == (stop|restart) && ${@[(Ie)--force]} -gt 0 ]]; then
+        flags=(--force)
+        set -- "${@:#--force}"
+      fi
       [[ $# -eq 1 ]] || {
         usage_for "$cmd" >&2
         die "$cmd requires exactly one service name"
       }
-      route "$cmd" "$1"
+      route "$cmd" "$1" "${flags[@]}"
       ;;
     restart-for)
       args_contain_help "$@" && {

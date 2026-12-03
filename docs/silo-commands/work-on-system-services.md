@@ -37,6 +37,13 @@ management area) of this chezmoi dotfiles repo.
   stack). Editing the plist fields for these is this silo's job; changing the
   *protocol* they expose is the other silo's. Pre-agree if both touch the same
   section.
+- **Linux `[rex]` entry** — lifecycle only: `rex server install` owns the
+  rex.socket/rex.service files and their boot setup, and
+  `run_after_58-install-rex.sh.tmpl` owns installs and upgrades. `with`
+  keeps the worker from enabling/disabling those units and from restarting
+  them in `restart-for`. `restart_check` makes `stop` and `restart` ask
+  before ending open sessions (`--force` skips the question; `sync` never
+  runs it).
 
 ## What you consume read-only
 

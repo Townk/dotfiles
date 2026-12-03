@@ -34,8 +34,12 @@ _system-service-systemd() {
       ;;
     cmdargs)
       case "$words[1]" in
-        start|stop|restart|info|render|status)
+        start|info|render|status)
           _arguments ':service:__system-service-systemd-names'
+          ;;
+        stop|restart)
+          _arguments '--force[act even with open work (skip the restart_check question)]' \
+            ':service:__system-service-systemd-names'
           ;;
         # `matching <pkg>` takes an arbitrary package name (binary basename or
         # service key) — no completion source.
