@@ -10,12 +10,19 @@
 -- host>". A 1 s check runs while the registry has entries; rexwin.decide
 -- says what to do with each window, and rexwin.closer how a window to close
 -- gets closed. Only registered windows are touched.
+--
+-- The check only sees the session gone once the app shows another one in
+-- the window. So the box's exit hook (rex-window-close) opens
+-- hammerspoon://rexwin-close?session=<label> through the app as its shell
+-- exits, and that window is closed at once; the check stays for a box whose
+-- rex cannot.
 
 local closer = require("rexwin.closer")
 local decide = require("rexwin.decide")
 
 local M = {}
 
+local log = hs.logger.new("rexwin", "info")
 local HOME = os.getenv("HOME")
 local STATE = os.getenv("XDG_STATE_HOME") or (HOME .. "/.local/state")
 local REGISTRY = STATE .. "/rex-window-close/windows"
@@ -106,12 +113,12 @@ local function rexClose()
   task:start()
 end
 
--- close(e) — one step of closing a registered window (rexwin.closer).
-local function close(e)
+-- close(e, urgent) — one step of closing a registered window (rexwin.closer).
+local function close(e, urgent)
   local w = hs.window.get(e.id)
   local main = w and w:application() and w:application():mainWindow()
   local action
-  action, closing[e.id] = closer.step(closing[e.id], w ~= nil, main ~= nil and main:id() == e.id)
+  action, closing[e.id] = closer.step(closing[e.id], w ~= nil, main ~= nil and main:id() == e.id, urgent)
   if action == "closed" then
     forget(e, "closed")
   elseif action == "failed" then
@@ -169,17 +176,30 @@ local function arm()
   end
 end
 
+local function ended(_, params)
+  local label = params and params.session
+  local e = label and decide.ended(entries(), label)
+  if not e then
+    log.d("rexwin-close: no single window for " .. tostring(label))
+    return
+  end
+  close(e, true)
+  arm()
+end
+
 function M.setup()
   hs.fs.mkdir(STATE .. "/rex-window-close")
   hs.fs.mkdir(REGISTRY)
   watcher = hs.pathwatcher.new(REGISTRY, arm)
   watcher:start()
+  hs.urlevent.bind("rexwin-close", ended)
   if #entries() > 0 then
     arm()
   end
 end
 
 function M.cleanup()
+  hs.urlevent.bind("rexwin-close", nil)
   if watcher then
     watcher:stop()
     watcher = nil

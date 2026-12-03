@@ -43,9 +43,14 @@
 # window is never closed from here — this box cannot see it, and
 # `client.window.close` takes whichever window is that app's main one
 # (measured: with windows on several hosts, the wrong one). That Mac's
-# Hammerspoon (modules/rexwin) closes it once the session has ended, so here
-# the session only ends. A box that is a Mac too (its own app, its own
-# watcher) tells such a mark from its own by the label: its ComputerName.
+# Hammerspoon (modules/rexwin) closes it, so here the session only ends. A
+# shell's own exit tells that Mac at once (tell_mac): `rex open` of a
+# hammerspoon:// URL naming the session reaches the app that owns this
+# pane, and so that Mac; its Hammerspoon closes the window it registered for
+# the session before the app shows another session in it. Without that
+# (an older rex), it closes the window once its title names another
+# session. A box that is a Mac too (its own app, its own watcher) tells such
+# a mark from its own by the label: its ComputerName.
 emulate -L zsh
 set -u
 
@@ -186,12 +191,25 @@ reap_later() {
   fi
 }
 
+# tell_mac — hammerspoon://rexwin-close?session=<label>, opened by the app
+# that owns this pane. Does not wait for the Mac. An older rex has no `open`,
+# and answers `open --help` with its general help, exit 0.
+tell_mac() {
+  local c enc=""
+  [[ "$(_mux_rx_run open --help 2>/dev/null)" == *"rex open "* ]] || return 0
+  local LC_ALL=C
+  for c in ${(s::)label}; do
+    if [[ "$c" == [A-Za-z0-9._~-] ]]; then enc+="$c"; else enc+="$(printf '%%%02X' "'$c")"; fi
+  done
+  _mux_rx_run --timeout 2s open "hammerspoon://rexwin-close?session=$enc" >/dev/null 2>&1
+}
+
 session="${1:?usage: rex-window-close <session> <block>}"
 block="${2:?usage: rex-window-close <session> <block>}"
 resolve "$session" || exit 0
 if ! should_close "$block"; then
-  # Another Mac's window: that Mac closes it once the session has ended.
-  foreign && only_pane "$block" && reap_later
+  # Another Mac's window: that Mac closes it.
+  foreign && only_pane "$block" && { tell_mac; reap_later; }
   exit 0
 fi
 close_window || exit 0

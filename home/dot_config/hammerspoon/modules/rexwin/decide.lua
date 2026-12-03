@@ -1,6 +1,6 @@
 -- rexwin.decide — what to do with a Rex window Quick Launch opened for a
--- remote session, from its title alone (no hs.* dependency, so the spec
--- runs it headless).
+-- remote session, from its title, or from the box saying its session ended
+-- (no hs.* dependency, so the spec runs it headless).
 --
 -- A Rex window title is "<tab> - <session label>"; a session with no tabs
 -- left shows its bare label. The window was opened for that one remote
@@ -46,6 +46,24 @@ function M.decide(label, title, misses)
     return misses >= M.MISSES and "close" or "wait", misses
   end
   return misses >= M.PATIENCE and "drop" or "wait", misses
+end
+
+-- ended(entries, label) -> the registry entry of the one window opened for
+-- the session the box said has ended, or nil. A label names one box's
+-- session ("Main (<host>)" by default), but a workspace's own rex_session
+-- may repeat on two boxes, and the box knows no host the registry would: two
+-- windows for the label close neither, and are left to decide.
+function M.ended(entries, label)
+  local found
+  for _, e in ipairs(entries) do
+    if e.label == label then
+      if found then
+        return nil
+      end
+      found = e
+    end
+  end
+  return found
 end
 
 return M

@@ -58,4 +58,24 @@ Describe 'rexwin decide'
     When call lua 'd.labelOf("Rex full migration - Ready - Main (box)")'
     The output should equal 'Main (box)'
   End
+
+  # ended <label> — the window id closed when the box says <label> ended.
+  ended() {
+    lua "(d.ended({{id = 1, label = \"Main (box)\"}, {id = 2, label = \"Main (other)\"}, {id = 3, label = \"Proj\"}, {id = 4, label = \"Proj\"}}, \"$1\") or {}).id"
+  }
+
+  It 'closes the one window opened for a session the box says has ended'
+    When call ended 'Main (other)'
+    The output should equal '2'
+  End
+
+  It 'closes no window for a session it did not open one for'
+    When call ended 'Main'
+    The output should equal 'nil'
+  End
+
+  It 'closes neither of two windows opened for the same label'
+    When call ended 'Proj'
+    The output should equal 'nil'
+  End
 End

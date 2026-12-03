@@ -25,7 +25,12 @@ case "$args" in
     printf '{"last_exit":%s}\n' "$WC_LAST_EXIT" ;;
   *"block close"*) printf '%s\n' "$args" >>"$WC_LOG" ;;
   *"window ls"*)
-    printf '{"session_id":"session:proj","label":"Proj","windows":[]}\n' ;;
+    printf '{"session_id":"session:proj","label":"%s","windows":[]}\n' "${WC_LABEL:-Proj}" ;;
+  *"open --help"*)
+    # An older rex answers with its general help.
+    if [ -n "${WC_NO_OPEN:-}" ]; then printf 'Usage:\n  rex [command] [flags]\n'
+    else printf 'Usage:\n  rex open URL|FILE... [flags]\n'; fi ;;
+  *" open "*) printf '%s\n' "$args" >>"$WC_LOG" ;;
   *"client ls"*)
     if [ -n "${WC_CLIENTS:-}" ]; then printf '{"clients":[%s]}\n' "$WC_CLIENTS"
     else printf '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]}]}\n'; fi ;;
@@ -45,7 +50,7 @@ EOF
     export MUX_REX_BIN="$WC_TMP/bin/rex"
     PATH="$WC_TMP/bin:$PATH"
   }
-  cleanup() { rm -rf "$WC_TMP"; unset REX_WINDOW_CLOSE_POLL REX_WINDOW_CLOSE_SETTLE WC_LAST_EXIT MUX_REX_BIN WC_LOG WC_BLOCKS WC_WINDOWS WC_MAIN WC_CLIENTS REX_WINDOW_CLOSE_LABEL; }
+  cleanup() { rm -rf "$WC_TMP"; unset REX_WINDOW_CLOSE_POLL REX_WINDOW_CLOSE_SETTLE WC_LAST_EXIT MUX_REX_BIN WC_LOG WC_BLOCKS WC_WINDOWS WC_MAIN WC_CLIENTS REX_WINDOW_CLOSE_LABEL WC_LABEL WC_NO_OPEN; }
   BeforeEach 'setup'
   AfterEach 'cleanup'
 
@@ -106,7 +111,7 @@ EOF
   It 'leaves the window of a session another Mac marked, on a box with no windows'
     marked() { export WC_WINDOWS=0 WC_MAIN=''; mark MAC1; run_close; }
     When call marked
-    The output should equal ''
+    The output should not include 'client.window.close'
   End
 
   # The box is a Mac too, whose own app shows the session in its main
@@ -114,7 +119,7 @@ EOF
   It 'leaves its own app'\''s window alone for a session another Mac marked'
     marked_here() { export REX_WINDOW_CLOSE_LABEL=BOX; mark MAC1; run_close; }
     When call marked_here
-    The output should equal ''
+    The output should not include 'client.window.close'
   End
 
   # Rex can keep such a session alive and empty in the other Mac's window,
@@ -136,6 +141,35 @@ EOF
     The output should not include 'client.window.close'
   End
 
+  # That Mac's Hammerspoon closes the window at once when told, through
+  # the app that owns the pane.
+  It 'tells the Mac that marked the session, by its label, as the shell exits'
+    told() {
+      export REX_WINDOW_CLOSE_LABEL=BOX WC_LABEL='Main (box)'
+      mark MAC1
+      run_close
+    }
+    When call told
+    The output should include 'open hammerspoon://rexwin-close?session=Main%20%28box%29'
+  End
+
+  It 'tells no Mac with a rex that has no open'
+    untold() { export REX_WINDOW_CLOSE_LABEL=BOX WC_NO_OPEN=1; mark MAC1; run_close; }
+    When call untold
+    The output should not include 'open'
+  End
+
+  It 'tells no Mac while other panes remain'
+    others() { export REX_WINDOW_CLOSE_LABEL=BOX WC_BLOCKS='block:me block:other'; mark MAC1; run_close; }
+    When call others
+    The output should equal ''
+  End
+
+  It 'tells no Mac about a window it closes itself'
+    When call run_close
+    The output should not include 'open'
+  End
+
   It 'closes through the marked app when the mark is this machine'\''s own'
     marked_own() {
       export REX_WINDOW_CLOSE_LABEL=MAC1
@@ -146,6 +180,24 @@ EOF
     When call marked_own
     The output should include '-C client:app do client.window.close'
     The output should not include 'client:box'
+  End
+
+  # The zsh exit hook: Ctrl-C or Ctrl-\ pressed while it runs must not cut
+  # the helper short, and the shell's own traps are back afterwards. (zsh
+  # resets Ctrl-Z's TSTP for every child, so only the shell ignores that.)
+  It 'runs the helper with INT and QUIT ignored, then restores the traps'
+    hook() {
+      mkdir -p "$WC_TMP/cfg/mux/scripts"
+      printf '#!/bin/sh\nperl -e '\''print "$SIG{INT} $SIG{QUIT}\\n"'\''\n' \
+        >"$WC_TMP/cfg/mux/scripts/rex-window-close"
+      chmod +x "$WC_TMP/cfg/mux/scripts/rex-window-close"
+      XDG_CONFIG_HOME="$WC_TMP/cfg" REX_SESSION=block:me REX_BLOCK=block:me TMUX='' \
+        zsh -f -i -c "source '$SHELLSPEC_PROJECT_ROOT/home/dot_config/zsh/functions.d/rex-window-close.sh'
+          _rex_window_close_on_exit; print -r -- \"traps:\$(trap)\"" </dev/null 2>/dev/null
+    }
+    When call hook
+    The line 1 should equal 'IGNORE IGNORE'
+    The line 2 should equal 'traps:'
   End
 
   # A Quick Launch command ending: its pane was kept open, and the watcher
