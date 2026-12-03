@@ -23,7 +23,9 @@ Keys:
   * M opens the model chooser;
   * Ctrl+X stops the session, after a troupe confirm.
 A Cursor agent opens through ~/.local/libexec/cursor-bg-session instead, N
-starts one when the form's Agent is cursor, and R and M do not apply to it.
+starts one when the form's Agent is cursor, and R and M reach it only in its
+own tab; M offers Cursor's models, and Cursor keeps the one picked as its
+default for new agents too.
 The dialogs are floated by the mux shim (mux::form, mux::line, mux::confirm),
 never drawn in the panel itself.
 
@@ -1056,6 +1058,8 @@ def reach(agent, label):
     pane = agent["pane"]
     if pane:
         return pane["block"], None, None
+    if agent["provider"] == "cursor":
+        return None, None, "It has no tab; open it with Enter first"
     if agent["kind"] != "background":
         return None, None, "It runs outside Rex, so it cannot be reached from here"
     made = run_json(["rex", "api", "call", "-s", SELF_BLOCK, "session.new_block", json.dumps({
@@ -1091,16 +1095,17 @@ def await_screen(block, wanted, seconds):
     return ""
 
 
-def submit_command(block, command):
+def submit_command(block, command, prompt=prompt_text):
     """Type a slash command at the session's prompt and press Enter. False when it was not sent.
 
     The prompt may hold a draft the person is writing: typed after it, the
     command would be sent to the model as part of the draft. So Enter is pressed
     only once the prompt reads as the command alone; otherwise what was typed
-    is taken back and the draft is left as it was.
+    is taken back and the draft is left as it was. prompt reads the prompt off
+    the screen: Claude's, or Cursor's (cursor_prompt_text).
     """
     run(["rex", "send", "-b", block, command])
-    if await_screen(block, lambda t: prompt_text(t) == command, 2):
+    if await_screen(block, lambda t: prompt(t) == command, 2):
         run(["rex", "send-key", "-b", block, "enter"])
         return True
     for _ in command:
@@ -1118,6 +1123,8 @@ def rename_agent(agent, new_name):
     block, temp, error = reach(agent, "rename")
     if error:
         return error
+    if agent["provider"] == "cursor":
+        return rename_cursor(agent, new_name, block)
     sent = submit_command(block, f"/rename {new_name}")
     time.sleep(2 if sent else 0)
     if temp:
@@ -1128,6 +1135,37 @@ def rename_agent(agent, new_name):
     names = [x.get("name") for x in listed if x.get("sessionId") == agent["key"]]
     if names and names[0] == new_name:
         return f"Renamed to {new_name}"
+    return "Sent /rename, but the name has not changed; the session may be busy with a prompt"
+
+
+def cursor_prompt_text(text):
+    """What a Cursor agent's prompt ("→ …") holds, read off its screen; None when no prompt shows.
+
+    Its model picker draws under the prompt, and the picker's cursor row starts
+    with → too: while the picker is open, only the lines above it count.
+    """
+    lines = text.splitlines()
+    if cursor_picker_open(text):
+        heads = [i for i, line in enumerate(lines) if CURSOR_PICKER_HEAD.match(line)]
+        lines = lines[:heads[-1]] if heads else lines
+    found = [line for line in lines if line.lstrip().startswith("→")]
+    return found[-1].strip()[1:].strip() if found else None
+
+
+def rename_cursor(agent, new_name, block):
+    """Type /rename into a Cursor agent's tab. Cursor writes the name to the
+    chat's meta.json as the title at once; a chat not made yet says it on screen."""
+    if not submit_command(block, f"/rename {new_name}", cursor_prompt_text):
+        return DRAFT
+    if agent.get("chat"):
+        renamed = lambda: cursor_meta(agent["cwd"], agent["chat"]).get("title") == new_name
+    else:
+        renamed = lambda: f"Renamed chat to {new_name}" in screen_tail(read_screen(block), 4)
+    deadline = time.time() + 3
+    while time.time() < deadline:
+        if renamed():
+            return f"Renamed to {new_name}"
+        time.sleep(0.25)
     return "Sent /rename, but the name has not changed; the session may be busy with a prompt"
 
 
@@ -1240,6 +1278,63 @@ def set_model(agent, family):
     finally:
         if temp:
             run(["rex", "block", "close", temp])
+
+
+# ---- changing a Cursor agent's model ----
+#
+# Cursor has no "this session only": its picker, `/model NAME` and its
+# one-word model commands all save the model in its cli-config.json, the
+# default for every new agent. `/model NAME` opens the picker filtered to NAME
+# while it is typed, the cursor on the first match, and Enter there picks it.
+# With no match no picker opens, and Enter would open the whole one. So Enter
+# is pressed only once the picker shows a row for NAME; the footer then names
+# the model in use.
+
+CURSOR_MODELS = ("auto", "composer-2.5", "claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon")
+CURSOR_PICKER_HINT = "Enter to select"
+CURSOR_PICKER_HEAD = re.compile(r'^\s*(Models matching ".*"|Available models)')
+CURSOR_ROW = re.compile(r"^\s*→\s+(.+?)(?:\s{2,}.*)?$")
+
+
+def cursor_picker_open(text):
+    return CURSOR_PICKER_HINT in screen_tail(text)
+
+
+def cursor_picker_pick(text, model):
+    """The model under the picker's cursor while the picker shows model's matches, or ""."""
+    lines = text.splitlines()
+    heads = [i for i, line in enumerate(lines) if line.strip().startswith(f'Models matching "{model}"')]
+    if not heads or not cursor_picker_open(text):
+        return ""
+    rows = (CURSOR_ROW.match(line) for line in lines[heads[-1] + 1:])
+    return next((m.group(1).strip() for m in rows if m), "")
+
+
+def set_cursor_model(agent, model):
+    """Change a Cursor agent's model, which Cursor also keeps as its default. Returns a message for the status line."""
+    if agent["group"] == "blocked":
+        return "It is waiting on a prompt; answer that first, then change the model"
+    block, _, error = reach(agent, "model")
+    if error:
+        return error
+    if cursor_picker_open(read_screen(block)):
+        return "Its model picker is already open; finish there first"
+    command = f"/model {model}"
+    run(["rex", "send", "-b", block, command])
+    text = await_screen(block, lambda t: cursor_prompt_text(t) == command and cursor_picker_pick(t, model), 3)
+    name = cursor_picker_pick(text, model)
+    if not name:
+        alone = cursor_prompt_text(read_screen(block)) == command
+        for _ in command:
+            run(["rex", "send-key", "-b", block, "backspace"])
+        return f"Cursor has no {model} model to pick" if alone else DRAFT
+    run(["rex", "send-key", "-b", block, "enter"])
+    text = await_screen(block, lambda t: not cursor_picker_open(t), 5)
+    if not text:
+        return "The model picker did not answer; look at the session"
+    if any(line.strip().startswith(name) for line in screen_tail(text, 5).splitlines()):
+        return f"Now on {name}; Cursor keeps it as the default for new agents too"
+    return f"Asked for {name}, but the session did not confirm it; look at the session"
 
 
 def kill_agent(agent):
@@ -1416,12 +1511,12 @@ def pill(tag):
             text_width(label) + 2)
 
 
-def model_chooser(chosen):
-    """The status line while M is choosing: each family with the number that picks it,
+def model_chooser(chosen, choices=MODEL_CHOICES):
+    """The status line while M is choosing: each model with the number that picks it,
     in its tier colour, the chosen one as a pill."""
     segs = [("link", "Model: ")]
-    for i, family in enumerate(MODEL_CHOICES):
-        tier, label = MODEL_TIERS[family], f"{i + 1} {family}"
+    for i, family in enumerate(choices):
+        tier, label = model_tag(family)[0], f"{i + 1} {family}"
         segs += pill((tier, label))[0] if i == chosen else [(f"tier-{tier}", f" {label} ")]
     return segs
 
@@ -1551,6 +1646,7 @@ class Panel:
     next_poll = 0.0  # while unfocused: when to ask Rex where the focus is next
     my_session = my_window = ""
     dialog_blurred = False  # its dialog said it lost focus (SIGUSR1, TROUPE_BLUR_CMD)
+    choices = MODEL_CHOICES  # what M offers: the selected row's provider's models
     leaving = False  # its work is done elsewhere (a new agent's tab): close
 
     def __init__(self, start_cwd):
@@ -1734,8 +1830,8 @@ class Panel:
 
         # Footer: a status line, then the key hints.
         if self.mode == "choose":
-            status = paint(model_chooser(self.choice), width)
-            rows = [[("← / →", "choose"), ("1-4", "pick"), ("󰌑", "set"), ("󱊷", "cancel")]]
+            status = paint(model_chooser(self.choice, self.choices), width)
+            rows = [[("← / →", "choose"), (f"1-{len(self.choices)}", "pick"), ("󰌑", "set"), ("󱊷", "cancel")]]
         else:
             if time.time() > self.message_until:
                 self.message = ""
@@ -1877,16 +1973,16 @@ class Panel:
             return False  # the float has the keys; these reached the panel's pane by mistake
 
         if self.mode == "choose":
-            numbers = [str(n) for n in range(1, len(MODEL_CHOICES) + 1)]
+            numbers = [str(n) for n in range(1, len(self.choices) + 1)]
             if key in ("left", "up", "h", "H"):
-                self.choice = (self.choice - 1) % len(MODEL_CHOICES)
+                self.choice = (self.choice - 1) % len(self.choices)
             elif key in ("right", "down", "tab", "l", "L"):
-                self.choice = (self.choice + 1) % len(MODEL_CHOICES)
+                self.choice = (self.choice + 1) % len(self.choices)
             elif key == "enter" or key in numbers:
                 if key != "enter":
                     self.choice = numbers.index(key)
                 self.mode = "list"
-                self.choose_done(MODEL_CHOICES[self.choice])
+                self.choose_done(self.choices[self.choice])
             else:
                 self.mode = "list"
             return False
@@ -1912,8 +2008,6 @@ class Panel:
                 open_detached(a, self.my_session)
                 return True
             self.say(error)
-        elif key in ("r", "m") and a["provider"] == "cursor":
-            self.say("Not supported for Cursor sessions")
         elif key == "ctrl+x" and a["provider"] == "cursor" and a["kind"] == "recent":
             self.say("Not running; a Cursor chat is kept, not removed")
         elif key in ("r", "m") and a["kind"] == "recent":
@@ -1921,11 +2015,14 @@ class Panel:
         elif key == "r":
             self.ask_rename(a)
         elif key == "m":
+            cursor = a["provider"] == "cursor"
+            self.choices = CURSOR_MODELS if cursor else MODEL_CHOICES
+            change = set_cursor_model if cursor else set_model
             now = (a["model"] or ("", ""))[1].split(" ")[0]
-            self.choice = MODEL_CHOICES.index(now) if now in MODEL_CHOICES else 0
+            self.choice = self.choices.index(now) if now in self.choices else 0
             self.mode = "choose"
             self.choose_done = lambda family: (
-                self.say(f"Switching to {family}…", 40), self.background(lambda: set_model(a, family)))
+                self.say(f"Switching to {family}…", 40), self.background(lambda: change(a, family)))
         elif key == "ctrl+x":
             self.ask_stop(a)
         return False

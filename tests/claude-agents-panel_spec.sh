@@ -1041,6 +1041,130 @@ def meta(cwd, chat, **kw):
 panel.run_json = lambda argv, timeout=8: None
 '
 
+    # A Cursor agent's tab, drawn as `rex capture` showed a real one: the
+    # prompt (→), the footer naming the model, and the picker that `/model
+    # NAME` opens under the prompt while NAME is typed, when a model matches.
+    # Enter runs /rename and /model as Cursor does; log is what was sent.
+    CURSOR_TERM='MODELS = {"auto": "Auto", "composer-2.5": "Composer 2.5", "claude-opus-5-5": "Claude Opus 5.5"}
+class Term:
+    def __init__(self, draft="", on_rename=None):
+        self.draft, self.typed, self.on_rename = draft, "", on_rename
+        self.model, self.notes, self.log = "Claude Opus 5.5", [], []
+    def matches(self, line):
+        if self.draft or not line.startswith("/model "):
+            return []
+        return [v for k, v in MODELS.items() if line[7:] in k]
+    def screen(self):
+        line = self.draft + self.typed
+        out = ["  Cursor Agent", "", "  → " + (line or "Plan, search, build anything"), "", ""]
+        rows = self.matches(line)
+        if rows:
+            head = f"Models matching \"{line[7:]}\"" if line[7:] else "Available models"
+            out += [f" {head:<64} Max mode: OFF", ""]
+            out += [(" →  " if i == 0 else "    ") + f"{r:<24} Fast (Tab to modify)" for i, r in enumerate(rows)]
+            out += ["", " Edit prompt to filter • Enter to select • Tab to edit"]
+        else:
+            out += [f"  {self.model:<62}Run Everything", "  /private/tmp/w", ""] + self.notes
+        return "\n".join(out)
+    def run(self, argv, **kw):
+        if argv[:2] == ["rex", "capture"]:
+            return 0, self.screen()
+        if argv[:2] == ["rex", "send"]:
+            self.typed += argv[4]
+            self.log.append("send " + argv[4])
+        elif argv[:2] == ["rex", "send-key"]:
+            self.log.append(argv[4])
+            if argv[4] == "backspace":
+                self.typed = self.typed[:-1]
+            elif argv[4] == "enter":
+                self.enter()
+        return 0, ""
+    def enter(self):
+        line, rows, self.typed = self.draft + self.typed, self.matches(self.draft + self.typed), ""
+        if rows:
+            self.model = rows[0]
+        elif line.startswith("/rename "):
+            self.notes.append("  Renamed chat to " + line[8:])
+            if self.on_rename:
+                self.on_rename(line[8:])
+def bs(log):
+    n = log.count("backspace")
+    return [x for x in log if x != "backspace"] + [f"{n} backspaces"]
+ROW = {"key": CHAT, "id": CHAT, "chat": CHAT, "pid": 7, "kind": "interactive", "name": "old", "cwd": WS,
+       "group": "idle", "pane": {"block": "b1"}, "lost": False, "model": None, "provider": "cursor"}
+'
+
+    It 'reads what a Cursor prompt holds, and not the picker cursor row under it'
+      prompts() {
+        panel_py "$CURSOR_HARNESS$CURSOR_TERM"'t = Term()
+print(repr(panel.cursor_prompt_text(t.screen())), panel.cursor_picker_open(t.screen()))
+t.typed = "/model composer"
+s = t.screen()
+print(repr(panel.cursor_prompt_text(s)), panel.cursor_picker_open(s), repr(panel.cursor_picker_pick(s, "composer")),
+      repr(panel.cursor_picker_pick(s, "auto")))
+t.typed = "/model a"
+print(repr(panel.cursor_picker_pick(t.screen(), "a")))
+t.typed = "/model nothing"
+s = t.screen()
+print(repr(panel.cursor_prompt_text(s)), panel.cursor_picker_open(s), repr(panel.cursor_picker_pick(s, "nothing")))
+print(panel.cursor_prompt_text("❯ a Claude prompt"))'
+      }
+      When call prompts
+      The output should equal "'Plan, search, build anything' False
+'/model composer' True 'Composer 2.5' ''
+'Auto'
+'/model nothing' False ''
+None"
+    End
+
+    It 'renames a Cursor agent in its tab with /rename, checked against the chat meta.json title'
+      renamed() {
+        panel_py "$CURSOR_HARNESS$CURSOR_TERM"'meta(WS, CHAT)
+t = Term(on_rename=lambda name: meta(WS, CHAT, title=name)); panel.run = t.run
+print(panel.rename_agent(ROW, "panel rename"), panel.cursor_meta(WS, CHAT)["title"], t.log)
+t = Term(); panel.run = t.run
+print(panel.rename_agent(dict(ROW, chat=None), "no chat yet"), t.log)
+t = Term(draft="half a thought"); panel.run = t.run
+said = panel.rename_agent(ROW, "x")
+print(repr(t.draft + t.typed), bs(t.log), said == panel.DRAFT)
+print("no tab:", panel.rename_agent(dict(ROW, pane=None, kind="background", pid=None), "x"))
+print("blocked:", panel.rename_agent(dict(ROW, group="blocked"), "x"))'
+      }
+      When call renamed
+      The output should equal "Renamed to panel rename panel rename ['send /rename panel rename', 'enter']
+Renamed to no chat yet ['send /rename no chat yet', 'enter']
+'half a thought' ['send /rename x', '9 backspaces'] True
+no tab: It has no tab; open it with Enter first
+blocked: It is waiting on a prompt; answer that first, then rename"
+    End
+
+    It 'switches a Cursor model with /model NAME, pressing Enter only once the picker shows a match'
+      switched() {
+        panel_py "$CURSOR_HARNESS$CURSOR_TERM"'t = Term(); panel.run = t.run
+print(panel.set_cursor_model(ROW, "composer-2.5"), "|", t.model, t.log)
+t = Term(); panel.run = t.run
+print(panel.set_cursor_model(ROW, "gemini-4-neon"), "|", t.model, repr(t.typed), bs(t.log))
+t = Term(draft="half"); panel.run = t.run
+said = panel.set_cursor_model(ROW, "auto")
+print(said == panel.DRAFT, "|", t.model, repr(t.draft + t.typed), bs(t.log))
+t = Term(); t.typed = "/model "; panel.run = t.run
+print(panel.set_cursor_model(ROW, "auto"), "|", t.log)
+print("no tab:", panel.set_cursor_model(dict(ROW, pane=None, kind="background", pid=None), "auto"))'
+      }
+      When call switched
+      The output should equal "Now on Composer 2.5; Cursor keeps it as the default for new agents too | Composer 2.5 ['send /model composer-2.5', 'enter']
+Cursor has no gemini-4-neon model to pick | Claude Opus 5.5 '' ['send /model gemini-4-neon', '20 backspaces']
+True | Claude Opus 5.5 'half' ['send /model auto', '11 backspaces']
+Its model picker is already open; finish there first | []
+no tab: It has no tab; open it with Enter first"
+    End
+
+    It 'offers Cursor models in the chooser, each with its number and tier colour'
+      chooser() { panel_py 'print(" ".join(f"{style}={text.strip()}" for style, text in panel.model_chooser(2, panel.CURSOR_MODELS) if text.strip() and not style.startswith("cap-")))'; }
+      When call chooser
+      The output should equal "link=Model: tier-other=1 auto tier-other=2 composer-2.5 pill-high=3 claude-opus-5-5 tier-other=4 gpt-6.2-sol tier-other=5 gemini-4-neon"
+    End
+
     It 'reads agent persist list: none, ready, working, and held at the Workspace Trust question'
       listed() {
         panel_py "$CURSOR_HARNESS"'print(panel.parse_persist_list(read("persist-list-empty.txt")))
@@ -1359,7 +1483,7 @@ Could not attach --resume x1
 cursor-bg-session --resume x1 ended at once. Press Enter to close this tab. "
     End
 
-    It 'answers R and M with a word, stops a running session after a confirm, and never removes a chat'
+    It 'renames a running session and changes its model among Cursor models, stops it after a confirm, and never removes a chat'
       keyed() {
         panel_py "$CURSOR_HARNESS"'p = panel.Panel.__new__(panel.Panel)
 p.mode, p.start_cwd, p.message, p.message_until = "list", os.environ["HOME"], "", 0
@@ -1367,6 +1491,8 @@ p.dirty, p.lock, p.expanded, p.my_session = threading.Event(), threading.Lock(),
 asked, did = [], []
 panel.ask_float = lambda snippet, *args: asked.append((snippet, args)) or (0, "yes")
 panel.kill_agent = lambda a: did.append(("kill", a["id"])) or "killed"
+panel.rename_agent = lambda a, text: did.append(("rename", a["id"], text)) or "renamed"
+panel.set_cursor_model = lambda a, model: did.append(("model", a["id"], model)) or "switched"
 panel.open_detached = lambda a, session: did.append(("open", a["kind"]))
 def settle():
     for t in threading.enumerate():
@@ -1376,10 +1502,12 @@ running = {"key": SESSION, "id": SESSION, "pid": None, "kind": "background", "na
            "group": "idle", "pane": None, "lost": False, "model": None, "provider": "cursor"}
 recent = dict(running, key=CHAT, id=CHAT, kind="recent", group="recent")
 p.agents, p.selected_key = [running, recent], SESSION
-for k in ("r", "m"):
-    p.on_key(k); print(p.message, "|", p.mode)
+p.on_key("r"); settle()
+print(asked[-1][0].startswith("mux::line"), asked[-1][1], did[-1][2], p.message)
+p.on_key("m"); print(p.mode, p.choices == panel.CURSOR_MODELS, p.choice)
+p.on_key("2"); settle(); print(p.mode, did[-1][2], p.message)
 p.on_key("ctrl+x"); settle()
-print(asked[-1][0].startswith("mux::confirm --danger"), asked[-1][1], did)
+print(asked[-1][0].startswith("mux::confirm --danger"), asked[-1][1], did[-1])
 p.selected_key = CHAT; asked.clear(); did.clear()
 for k in ("r", "m", "ctrl+x"):
     p.on_key(k); print(p.message)
@@ -1387,11 +1515,12 @@ print(asked, did)
 print(p.on_key("enter"), did)'
       }
       When call keyed
-      The output should equal "Not supported for Cursor sessions | list
-Not supported for Cursor sessions | list
-True ('Stop “probe”? It keeps its history.',) [('kill', 'cursor-cursor-persist-probe-b79188b078-1-532758')]
-Not supported for Cursor sessions
-Not supported for Cursor sessions
+      The output should equal "True ('probe',) yes renamed
+choose True 0
+list composer-2.5 switched
+True ('Stop “probe”? It keeps its history.',) ('kill', 'cursor-cursor-persist-probe-b79188b078-1-532758')
+Not running; open it first
+Not running; open it first
 Not running; a Cursor chat is kept, not removed
 [] []
 True [('open', 'recent')]"
