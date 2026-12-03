@@ -82,7 +82,7 @@ Describe 'copy: file mode at the machine'
   End
 
   # 6c: the sitting machine's pointer push. With a session open TO a peer,
-  # the 2491 LocalForward answers — here stood in by the recorder's own
+  # its per-host visited-port LocalForward answers — here stood in by the recorder's own
   # public port — and a local file copy mirrors its manifest there,
   # pointer-only, after the local clip.set.files. The recorder plays both
   # machines (same caveat as the over-SSH Describe below); the script is

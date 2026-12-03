@@ -31,15 +31,30 @@ pub fn bridge_port() -> u16 {
         .unwrap_or(2490)
 }
 
-/// The machine this one is VISITING (6c): the `LocalForward` counterpart of
+/// The machines this one is VISITING (6c): the `LocalForward` counterparts of
 /// 2490's reverse forward — 2489 is my own bridge, 2490 the machine visiting
-/// me, 2491 the machine I am visiting. Pointer pushes at copy time dial it
-/// best-effort; nothing listening simply means no session is up.
-pub fn visited_port() -> u16 {
-    std::env::var("CLIPBOARD_BRIDGE_VISITED_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2491)
+/// me, and each port in 2494..=2501 one machine I am visiting. system-onboard
+/// gives every host fragment its own port from this range, so concurrent
+/// sessions to different hosts never fight over one bind. Pointer pushes at
+/// copy time dial each best-effort; nothing listening simply means no session
+/// to that host. `CLIPBOARD_BRIDGE_VISITED_PORT` replaces the range with a
+/// comma-separated list.
+pub fn visited_ports() -> Vec<u16> {
+    parse_visited_ports(
+        std::env::var("CLIPBOARD_BRIDGE_VISITED_PORT")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_visited_ports(raw: Option<&str>) -> Vec<u16> {
+    match raw {
+        Some(list) => list
+            .split(',')
+            .filter_map(|port| port.trim().parse().ok())
+            .collect(),
+        None => (2494..=2501).collect(),
+    }
 }
 
 pub fn trusted_socket_path() -> PathBuf {
@@ -121,7 +136,7 @@ pub fn public_session(program: &str) -> Result<PublicBridge, String> {
 }
 
 /// The same establishment against an explicit port — 6c's pointer pushes dial
-/// `visited_port()` with it; the default-port wrapper above keeps every
+/// each of `visited_ports()` with it; the default-port wrapper above keeps every
 /// existing caller unchanged.
 pub fn public_session_at(program: &str, port: u16) -> Result<PublicBridge, String> {
     match dial("127.0.0.1", port, std::time::Duration::from_secs(2)) {
@@ -171,4 +186,23 @@ pub fn trusted_session(program: &str) -> Result<Session<UnixStream>, String> {
     };
     Session::establish(stream, Credential::TrustedSocket, Timeouts::default())
         .map_err(|e| format!("{program}: {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visited_ports_default_to_the_per_host_range() {
+        assert_eq!(
+            parse_visited_ports(None),
+            vec![2494, 2495, 2496, 2497, 2498, 2499, 2500, 2501]
+        );
+    }
+
+    #[test]
+    fn visited_ports_override_is_a_comma_separated_list() {
+        assert_eq!(parse_visited_ports(Some("1")), vec![1]);
+        assert_eq!(parse_visited_ports(Some("2494, 3000,x,")), vec![2494, 3000]);
+    }
 }

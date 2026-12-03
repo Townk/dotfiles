@@ -144,7 +144,7 @@ STUB
   End
 
   # 6c: the credential FETCH — the mirror of the token push. Pointer pushes
-  # from this machine dial the 2491 LocalForward, whose far end challenges
+  # from this machine dial its per-host visited-port LocalForward, whose far end challenges
   # with the REMOTE's token, so step_mount pulls the remote's accepted-token
   # back into our tunnel-tokens keyed by its identity, mode 600.
   It 'fetches the visited-direction credential back, keyed by peer hostname'

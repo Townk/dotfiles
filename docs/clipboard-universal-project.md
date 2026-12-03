@@ -1486,6 +1486,14 @@ accepted hazard.
 - **Best-effort everywhere:** no forward / refused / dead token → the local
   copy already succeeded and nothing else happens. The 6b pull surfaces
   (pickers, newer-wins paste) remain the fallback whenever 2491 is down.
+- **Amended 2026-12-02: one visited port per host, 2491 retired.** The
+  `LocalForward` binds on the SITTING machine, so a single 2491 let only one
+  host's session hold it — and a terminal app's tunnel
+  (`ExitOnForwardFailure=yes`) to a second host died on the bind. Each
+  `config.d` fragment now carries its own `# visited-port:` (seeded once by
+  `system-onboard` as the lowest free port in 2494–2501), and both push
+  sites dial every port in that range (`visited_ports()`;
+  `CLIPBOARD_BRIDGE_VISITED_PORT` became a comma-separated override).
 
 ---
 

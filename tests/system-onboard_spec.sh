@@ -78,7 +78,7 @@ Describe 'system-onboard: write_ssh_conf (peer-hostname / R2)'
     # (their reads of our clipboard) and the visited-direction LocalForward
     # (our pointer pushes to their bridge at copy time).
     The contents of file "$conf" should include "RemoteForward 127.0.0.1:2490 127.0.0.1:2489"
-    The contents of file "$conf" should include "LocalForward 127.0.0.1:2491 127.0.0.1:2489"
+    The contents of file "$conf" should include "LocalForward 127.0.0.1:2494 127.0.0.1:2489"
     # 6c part 2: the visiting machine's read-only file plane rides along.
     The contents of file "$conf" should include "RemoteForward 127.0.0.1:2493 127.0.0.1:2492"
   End
@@ -108,7 +108,7 @@ Describe 'system-onboard: write_ssh_conf (peer-hostname / R2)'
     The status should be success
     The contents of file "$conf" should include "Host mac-mini owner-mac-mini"
     The contents of file "$conf" should not include "RemoteForward 127.0.0.1:2490 127.0.0.1:2489"
-    The contents of file "$conf" should not include "LocalForward 127.0.0.1:2491 127.0.0.1:2489"
+    The contents of file "$conf" should not include "LocalForward 127.0.0.1:"
     The contents of file "$conf" should not include "RemoteForward 127.0.0.1:2493 127.0.0.1:2492"
   End
 
@@ -118,6 +118,71 @@ Describe 'system-onboard: write_ssh_conf (peer-hostname / R2)'
     The status should be success
     The contents of file "$conf" should include "Host same-name"
     The contents of file "$conf" should not include "Host same-name same-name"
+  End
+
+  # 6c: the visited-direction LocalForward binds on THIS machine, so every
+  # fragment gets its own port (front matter `visited-port`, seeded once from
+  # 2494-2501) — concurrent sessions to different hosts must never fight over
+  # one bind.
+  It 'seeds visited-port into the front matter and renders it into the LocalForward'
+    conf="$CONFDIR/box.conf"
+    When call run_write "$conf" box box.example 1
+    The status should be success
+    The contents of file "$conf" should include "# visited-port: 2494"
+    The contents of file "$conf" should include "LocalForward 127.0.0.1:2494 127.0.0.1:2489"
+  End
+
+  It 'allocates the lowest port no sibling fragment claims'
+    run_write "$CONFDIR/a.conf" a a.example 1 >/dev/null
+    run_write "$CONFDIR/b.conf" b b.example 1 >/dev/null
+    rm "$CONFDIR/a.conf"
+    run_write "$CONFDIR/c.conf" c c.example 1 >/dev/null
+    When call grep -h '^# visited-port:' "$CONFDIR/b.conf" "$CONFDIR/c.conf"
+    The line 1 of output should equal "# visited-port: 2495"
+    The line 2 of output should equal "# visited-port: 2494"
+  End
+
+  It 'keeps an allocated visited-port stable across re-renders'
+    conf="$CONFDIR/box.conf"
+    run_write "$CONFDIR/other.conf" other other.example 1 >/dev/null
+    run_write "$conf" box box.example 1 >/dev/null
+    run_write "$conf" box box.example 1 >/dev/null
+    When call grep -c -e '^# visited-port: 2495$' -e '^    LocalForward 127.0.0.1:2495 ' "$conf"
+    The output should equal 2
+  End
+
+  It 'renders no visited-port without the clipboard'
+    conf="$CONFDIR/box.conf"
+    When call run_write "$conf" box box.example 0
+    The status should be success
+    The contents of file "$conf" should not include "visited-port"
+  End
+
+  It 'fails clearly when a hand-edited visited-port collides with a sibling'
+    run_write "$CONFDIR/a.conf" a a.example 1 >/dev/null
+    run_write "$CONFDIR/b.conf" b b.example 1 >/dev/null
+    sed -i '' 's/^# visited-port: 2495$/# visited-port: 2494/' "$CONFDIR/b.conf"
+    When call run_write "$CONFDIR/b.conf" b b.example 1
+    The status should be failure
+    The error should include "visited-port 2494"
+    The error should include "already claimed"
+  End
+
+  It 'fails clearly when a hand-edited visited-port is outside the range'
+    conf="$CONFDIR/box.conf"
+    run_write "$conf" box box.example 1 >/dev/null
+    sed -i '' 's/^# visited-port: 2494$/# visited-port: 2491/' "$conf"
+    When call run_write "$conf" box box.example 1
+    The status should be failure
+    The error should include "outside 2494-2501"
+  End
+
+  It 'fails clearly when every visited-port is claimed'
+    for n in 1 2 3 4 5 6 7 8; do run_write "$CONFDIR/h$n.conf" "h$n" "h$n.example" 1 >/dev/null; done
+    When call run_write "$CONFDIR/h9.conf" h9 h9.example 1
+    The status should be failure
+    The error should include "no free visited-port"
+    The path "$CONFDIR/h9.conf" should not be exist
   End
 
   It 'hooks the human entry points (alias + .local) but never the bare peer name (pull identity)'
@@ -856,7 +921,7 @@ Describe 'system-onboard: gpg forward deferral (first onboarding)'
     conf="$CONFDIR/box.conf"
     run_write_defer 1 "$conf" box box.example 1
     run_write_defer 0 "$conf" box box.example 1
-    When call grep -c "^    LocalForward 127.0.0.1:2491" "$conf"
+    When call grep -c "^    LocalForward 127.0.0.1:2494" "$conf"
     The output should equal 1
   End
 

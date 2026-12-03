@@ -22,7 +22,7 @@ use std::process::ExitCode;
 
 use recob_wire::cli::{
     bridge_port, home, is_ssh, public_session, public_session_at, self_host, trusted_session,
-    visited_port, PublicBridge,
+    visited_ports, PublicBridge,
 };
 use recob_wire::client::{ClientStream, Session};
 use recob_wire::paste_files;
@@ -314,8 +314,8 @@ fn pbcopy_files(paths: &[String]) -> ExitCode {
         if let Err(e) = exchange_ok(&mut session, &request, false, "pbcopy") {
             return fail(e);
         }
-        // 6c: the sitting machine's pointer push. If a session to a visited
-        // peer is up (the 2491 LocalForward), mirror the manifest there —
+        // 6c: the sitting machine's pointer push. For each visited peer with
+        // a session up (its per-host LocalForward), mirror the manifest there —
         // pointer only, bytes stay pull-only — so the visited machine's
         // daemon can enrich its pasteboard with mount file-URLs and Cmd+V is
         // native over there. Silently best-effort: no forward listening is
@@ -365,25 +365,27 @@ fn pbcopy_files(paths: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 6c: best-effort pointer push of a NUL-joined manifest to the machine this
-/// one is VISITING (`visited_port()`, the 2491 LocalForward). Everything is
-/// quiet except a genuinely failing established session: no listener is the
-/// normal no-session state, and this must never affect the local copy's
-/// outcome (it already succeeded).
+/// 6c: best-effort pointer push of a NUL-joined manifest to every machine
+/// this one is VISITING (`visited_ports()`, one per-host LocalForward each).
+/// Everything is quiet except a genuinely failing established session: no
+/// listener is the normal no-session state, and this must never affect the
+/// local copy's outcome (it already succeeded).
 fn push_pointer_files_to_visited(joined: &str) {
     let Some(host) = self_host() else { return };
-    match public_session_at("pbcopy", visited_port()) {
-        Ok(PublicBridge::Session(mut peer)) => {
-            let request = Fields::new()
-                .with("op", b"store.persist.files".to_vec())
-                .with("host", host.as_bytes().to_vec())
-                .with("paths", joined.as_bytes().to_vec());
-            if let Err(e) = peer.exchange(&request, false) {
-                eprintln!("pbcopy: visited machine not notified -- {e}");
+    for port in visited_ports() {
+        match public_session_at("pbcopy", port) {
+            Ok(PublicBridge::Session(mut peer)) => {
+                let request = Fields::new()
+                    .with("op", b"store.persist.files".to_vec())
+                    .with("host", host.as_bytes().to_vec())
+                    .with("paths", joined.as_bytes().to_vec());
+                if let Err(e) = peer.exchange(&request, false) {
+                    eprintln!("pbcopy: visited machine on :{port} not notified -- {e}");
+                }
             }
+            Ok(PublicBridge::Absent) => {}
+            Err(_) => {}
         }
-        Ok(PublicBridge::Absent) => {}
-        Err(_) => {}
     }
 }
 

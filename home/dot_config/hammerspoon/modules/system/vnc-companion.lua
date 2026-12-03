@@ -4,9 +4,10 @@
 -- Screen-Sharing-only visit to a bootstrapped machine gets none of the
 -- clipboard bridge. This watcher raises the same ssh carrier an interactive
 -- session would (`ssh -N <alias>`: the config.d Match hook runs
--- ssh-prepare-connection, and every forward — 2490 bridge, 2491 pointer
--- push, 2493 file plane — rides along), and tears it down when Screen
--- Sharing goes away. Deliberately SESSION-GATED, never always-on: "2490 is
+-- ssh-prepare-connection, and every forward — 2490 bridge, the per-host
+-- visited-port pointer push, 2493 file plane — rides along), and tears it
+-- down when Screen Sharing goes away. Deliberately SESSION-GATED, never
+-- always-on: "2490 is
 -- bound" must keep meaning "someone is visiting right now" — the
 -- sitting/visited semantics the pickers and copy routing key off.
 --

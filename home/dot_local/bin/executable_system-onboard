@@ -305,8 +305,13 @@ check_working_tree() {
 readonly CLIPBOARD_REMOTE_PORT=2490
 readonly CLIPBOARD_LOCAL_PORT=2489
 # 6c: the LocalForward counterpart — the machine I'm VISITING, reachable from
-# here on :2491 so copies made on this machine push their pointer at copy time.
-readonly CLIPBOARD_VISITED_PORT=2491
+# here so copies made on this machine push their pointer at copy time. One
+# port PER FRAGMENT from this range (front matter `visited-port`), because the
+# bind is on THIS machine: a shared port lets only one host's session hold it,
+# and a tunnel with ExitOnForwardFailure=yes dies on the loser. recob dials
+# exactly this range (cli::visited_ports), so the two must change together.
+readonly CLIPBOARD_VISITED_PORT_MIN=2494
+readonly CLIPBOARD_VISITED_PORT_MAX=2501
 # 6c part 2: the visiting machine's read-only file plane (clipboard-file-serve
 # on ITS loopback :2492), forwarded to the visited machine so Finder paste of
 # our file clips streams bytes lazily through a reverse mount.
@@ -521,6 +526,43 @@ write_ssh_conf() {
     ')"
   fi
 
+  # `visited-port` — this host's own port for the visited-direction
+  # LocalForward (see CLIPBOARD_VISITED_PORT_MIN). Same seed-once contract as
+  # `peer-hostname`: the first clipboard render allocates the lowest port in
+  # the range that no sibling fragment's front matter claims, and the line is
+  # preserved verbatim after that. A hand-edited value outside the range, or
+  # one a sibling already claims, is fatal: rendering it would either dial a
+  # port recob never pushes to or bring back the shared-bind collision.
+  local visited_port=""
+  if ((want_clip)); then
+    local visited_awk='tolower($1)=="host"{exit} /^#[[:space:]]*visited-port:/{sub(/^#[[:space:]]*visited-port:[[:space:]]*/,"");print;exit}'
+    visited_port="$(print -r -- "$frontmatter" | awk "$visited_awk")"
+    local -a claimed=()
+    local sibling
+    for sibling in "${conf:h}"/*.conf(N); do
+      [[ "$sibling" == "$conf" ]] && continue
+      claimed+=($(awk "$visited_awk" "$sibling"))
+    done
+    if [[ -n "$visited_port" ]]; then
+      [[ "$visited_port" == <-> ]] &&
+        (( visited_port >= CLIPBOARD_VISITED_PORT_MIN && visited_port <= CLIPBOARD_VISITED_PORT_MAX )) ||
+        die "visited-port '$visited_port' in $conf front matter is outside $CLIPBOARD_VISITED_PORT_MIN-$CLIPBOARD_VISITED_PORT_MAX"
+      (( ! ${claimed[(Ie)$visited_port]} )) ||
+        die "visited-port $visited_port in $conf front matter is already claimed by another fragment in ${conf:h}"
+    else
+      local port
+      for port in {$CLIPBOARD_VISITED_PORT_MIN..$CLIPBOARD_VISITED_PORT_MAX}; do
+        (( ${claimed[(Ie)$port]} )) || { visited_port="$port"; break; }
+      done
+      [[ -n "$visited_port" ]] ||
+        die "no free visited-port left in $CLIPBOARD_VISITED_PORT_MIN-$CLIPBOARD_VISITED_PORT_MAX for $conf — every one is claimed by a fragment in ${conf:h}"
+      frontmatter="$(print -r -- "$frontmatter" | awk -v val="$visited_port" '
+        /^#[[:space:]]*---[[:space:]]*$/ { n++; if (n == 2) print "# visited-port: " val }
+        { print }
+      ')"
+    fi
+  fi
+
   {
     print -r -- "$frontmatter"
     # `Host` answers to every configured alias, plus the peer's own
@@ -570,7 +612,7 @@ write_ssh_conf() {
       if (( ! GPG_FORWARD_DEFER )); then
         print -r -- "    # …and the visited direction (6c): a route to $alias's own bridge, so"
         print -r -- "    # copies made HERE push their pointer there at copy time (Cmd+V native)."
-        print -r -- "    LocalForward 127.0.0.1:$CLIPBOARD_VISITED_PORT 127.0.0.1:$CLIPBOARD_LOCAL_PORT"
+        print -r -- "    LocalForward 127.0.0.1:$visited_port 127.0.0.1:$CLIPBOARD_LOCAL_PORT"
       fi
       print -r -- "    # …and this machine's read-only file plane (6c part 2), so $alias can"
       print -r -- "    # reverse-mount our file clips and Finder-paste them natively."

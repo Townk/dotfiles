@@ -1,7 +1,8 @@
 //! 6c: the sitting machine's pointer push. When this machine has an ssh
 //! session open TO a peer, the `config.d` fragment gives it a
-//! `LocalForward 127.0.0.1:2491 → peer:2489` — a route to the machine it is
-//! VISITING. A fresh local capture pushes its POINTER there at copy time
+//! `LocalForward 127.0.0.1:<port> → peer:2489`, one port per host from
+//! 2494..=2501 — a route to the machine it is VISITING. A fresh local
+//! capture pushes its POINTER to every such route at copy time
 //! (text as `clip.set{origin_host}`, files as `store.persist.files`), so the
 //! visited daemon's mount enrichment can load its pasteboard and Cmd+V is
 //! native over there. Bytes never cross here — they stream through the
@@ -22,13 +23,25 @@ use std::process::{Command, Stdio};
 use crate::capture::{Capture, TypeKind};
 use crate::log;
 
-/// Same env name the wire client uses (`cli::visited_port`), so one variable
-/// steers both halves in tests and odd setups.
-pub fn visited_port() -> u16 {
-    std::env::var("CLIPBOARD_BRIDGE_VISITED_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(2491)
+/// Same range and env name the wire client uses (`cli::visited_ports`), so
+/// one variable steers both halves in tests and odd setups: a
+/// comma-separated list that replaces the per-host range.
+pub fn visited_ports() -> Vec<u16> {
+    parse_visited_ports(
+        std::env::var("CLIPBOARD_BRIDGE_VISITED_PORT")
+            .ok()
+            .as_deref(),
+    )
+}
+
+fn parse_visited_ports(raw: Option<&str>) -> Vec<u16> {
+    match raw {
+        Some(list) => list
+            .split(',')
+            .filter_map(|port| port.trim().parse().ok())
+            .collect(),
+        None => (2494..=2501).collect(),
+    }
 }
 
 fn system_bridge_bin() -> PathBuf {
@@ -104,9 +117,9 @@ pub fn visitor_port() -> u16 {
 }
 
 /// Fire-and-forget push of a fresh local capture to EVERY connected peer
-/// direction: the machine we are visiting (2491) and the machine visiting
-/// us (2490) — each behind a cheap dial (nothing bound = no session, the
-/// common state — no process spawned). Each push runs on its own thread
+/// direction: every machine we are visiting (`visited_ports()`) and the
+/// machine visiting us (2490) — each behind a cheap dial (nothing bound = no
+/// session, the common state — no process spawned). Each push runs on its own thread
 /// exactly like the mount enrichment: capture latency must never pay for a
 /// slow peer. Loop-safe both ways: only self-origin captures reach here, a
 /// text push lands as the far daemon's OWN tracker-marked write (never
@@ -116,7 +129,9 @@ pub fn push_capture(capture: &Capture, host: &str) {
     let Some((args, stdin_bytes)) = pointer_push_for(capture, host) else {
         return;
     };
-    for port in [visited_port(), visitor_port()] {
+    let mut ports = visited_ports();
+    ports.push(visitor_port());
+    for port in ports {
         let host_label = host.to_string();
         let args = args.clone();
         let stdin_bytes = stdin_bytes.clone();
@@ -167,6 +182,20 @@ mod tests {
             data: BTreeMap::new(),
             authority_paths: None,
         }
+    }
+
+    #[test]
+    fn visited_ports_default_to_the_per_host_range() {
+        assert_eq!(
+            parse_visited_ports(None),
+            vec![2494, 2495, 2496, 2497, 2498, 2499, 2500, 2501]
+        );
+    }
+
+    #[test]
+    fn visited_ports_override_is_a_comma_separated_list() {
+        assert_eq!(parse_visited_ports(Some("1")), vec![1]);
+        assert_eq!(parse_visited_ports(Some("2494, 3000,x,")), vec![2494, 3000]);
     }
 
     #[test]

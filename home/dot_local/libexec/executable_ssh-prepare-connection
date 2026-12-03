@@ -264,7 +264,8 @@ step_mount() {
   fi
 
   # Credential FETCH (6c, the mirror of the push above): pointer pushes from
-  # THIS machine to the one it is visiting dial the 2491 LocalForward, whose
+  # THIS machine to the one it is visiting dial its per-host LocalForward
+  # (front matter `visited-port`, 2494-2501), whose
   # far end is the remote's own public bridge -- which challenges with the
   # REMOTE's token. Pull its accepted-token back into our tunnel-tokens,
   # keyed by the remote's identity, with the same never-world-readable
