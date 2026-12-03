@@ -1,13 +1,17 @@
 # Tests for run_after_58-install-rex: install the Rex server on every Linux
-# box with the official installer (--user), unless a Superlogical rex is
-# already there; keep the account lingering; never fail the apply.
+# box with the official installer (--user), and run it again when the channel
+# has a newer version than the installed Superlogical rex; after an upgrade,
+# restart an idle server; keep the account lingering; never fail the apply.
 #
 # The template is Linux-only as a whole, so the examples run its body: the
 # template with its outer `if` and `end` lines taken off, rendered here.
-# curl, loginctl and rex are stubs; the "installer" curl prints is a script
-# that logs the arguments sh hands it.
+# curl, loginctl, systemctl and rex are stubs; curl answers the release list
+# with $LATEST, and the "installer" it prints is a script that logs the
+# arguments sh hands it and puts a rex of $LATEST in place.
 Describe 'Rex install hook'
   HOOK="$SHELLSPEC_PROJECT_ROOT/home/.chezmoiscripts/run_after_58-install-rex.sh.tmpl"
+  LATEST=1.0.1-preview.1
+  OLDER=1.0.0-preview.3
 
   render_body() {
     RI_FIX="$SHELLSPEC_TMPBASE/ri-fix"; mkdir -p "$RI_FIX"
@@ -16,32 +20,49 @@ Describe 'Rex install hook'
   }
   BeforeAll 'render_body'
 
+  # superlogical_rex <dir> <version> — a rex that answers `version` like the
+  # real one, and `ls --json` per $STUB_LS: idle (default), busy or fail.
+  superlogical_rex() {
+    mkdir -p "$1"
+    printf '%s\n' '#!/bin/sh' 'case "$*" in' \
+      "  version) printf 'rex %s\\ncommit: abc\\n' ;;" \
+      '  *"ls --json"*) case "${STUB_LS:-idle}" in' \
+      "    idle) printf '{\\n  \"sessions\": []\\n}\\n' ;;" \
+      "    busy) echo '{\"sessions\":[{\"session_id\":\"session:a\",\"label\":\"Main\"}]}' ;;" \
+      '    *) exit 4 ;; esac ;;' \
+      'esac' | sed "s/%s/$2/" >"$1/rex"
+    chmod +x "$1/rex"
+  }
+
   setup() {
     spec_sandbox; RI=$SANDBOX
     mkdir -p "$RI/home" "$RI/bin"
-    # The installer: logs its argv and, like the real one, puts rex in place.
+    superlogical_rex "$RI/new" "$LATEST"
     spec_stub "$RI/bin" curl \
       '[ "${STUB_CURL:-ok}" = ok ] || exit 22' \
-      "cat <<'EOS'" \
+      'case "$*" in' \
+      "  *api/releases/rex/preview) [ \"\${STUB_RELEASES:-ok}\" = ok ] || exit 22; echo '{\"schemaVersion\":1,\"channel\":\"preview\",\"version\":\"$LATEST\",\"artifacts\":[]}' ;;" \
+      "  *) cat <<'EOS'" \
       'printf "%s\n" "$*" >>"$HOME/installer.log"' \
       'mkdir -p "$HOME/.local/bin"' \
-      'printf "#!/bin/sh\necho rex 0.1.0-preview.26\n" >"$HOME/.local/bin/rex"' \
-      'chmod +x "$HOME/.local/bin/rex"' \
+      'cp "$HOME/../new/rex" "$HOME/.local/bin/rex"' \
       '[ "${STUB_INSTALL:-ok}" = ok ]' \
-      'EOS'
+      'EOS' \
+      ';; esac'
     spec_stub "$RI/bin" loginctl \
       'case "$*" in' \
       '  "show-user "*) echo "${STUB_LINGER:-no}" ;;' \
       '  "enable-linger "*) [ "${STUB_ENABLE:-ok}" = ok ] ;;' \
       'esac'
+    spec_stub "$RI/bin" systemctl \
+      'case "$*" in' \
+      '  *" is-active "*) [ "${STUB_ACTIVE:-yes}" = yes ] ;;' \
+      'esac'
   }
   BeforeEach 'setup'
 
   install() { env HOME="$RI/home" USER=alice PATH="$RI/bin:/usr/bin:/bin" sh "$RI_FIX/install.sh"; }
-  superlogical_rex() {
-    mkdir -p "$1"
-    printf '#!/bin/sh\necho rex 0.1.0-preview.26\n' >"$1/rex"; chmod +x "$1/rex"
-  }
+  restarts() { grep -c 'restart rex.service' "$RI/bin/systemctl.log" 2>/dev/null || true; }
 
   It 'is rendered empty off Linux'
     Skip if 'renders only off Linux' [ "$(uname -s)" = Linux ]
@@ -49,16 +70,17 @@ Describe 'Rex install hook'
     The output should equal ''
   End
 
-  It 'does nothing when ~/.local/bin/rex is Superlogical Rex'
-    superlogical_rex "$RI/home/.local/bin"
+  It 'does nothing when ~/.local/bin/rex is the latest Superlogical Rex'
+    superlogical_rex "$RI/home/.local/bin" "$LATEST"
     When call install
     The status should be success
     The output should equal ''
+    The contents of file "$RI/bin/curl.log" should equal '-fsSL https://blob.superlogical.com/api/releases/rex/preview'
     The path "$RI/home/installer.log" should not be exist
   End
 
-  It 'does nothing when the rex on PATH is Superlogical Rex'
-    superlogical_rex "$RI/bin"
+  It 'does nothing when the rex on PATH is the latest Superlogical Rex'
+    superlogical_rex "$RI/bin" "$LATEST"
     When call install
     The status should be success
     The path "$RI/home/installer.log" should not be exist
@@ -71,6 +93,7 @@ Describe 'Rex install hook'
     The status should be success
     The contents of file "$RI/home/installer.log" should equal '--channel preview --user'
     The contents of file "$RI/bin/loginctl.log" should equal 'show-user alice -p Linger --value'
+    The path "$RI/bin/systemctl.log" should not be exist
   End
 
   It 'turns linger on when it is off'
@@ -120,5 +143,62 @@ Describe 'Rex install hook'
     The status should be success
     The contents of file "$RI/home/installer.log" should equal '--channel preview --user --dry-run'
     The path "$RI/bin/loginctl.log" should not be exist
+  End
+
+  Describe 'upgrade'
+    BeforeEach 'superlogical_rex "$RI/home/.local/bin" "$OLDER"'
+
+    It 'warns and succeeds when the latest version cannot be fetched'
+      STUB_RELEASES=fail
+      export STUB_RELEASES
+      When call install
+      The status should be success
+      The error should equal '⚠️  Rex: could not read the latest version from https://blob.superlogical.com/api/releases/rex/preview; the next chezmoi apply tries again.'
+      The path "$RI/home/installer.log" should not be exist
+    End
+
+    It 'runs the installer again, then restarts the server when it has no sessions'
+      When call install
+      The status should be success
+      The output should equal "🔁  Rex: restarted the idle server on $LATEST."
+      The contents of file "$RI/home/installer.log" should equal '--channel preview --user'
+      The result of function restarts should equal 1
+    End
+
+    It 'upgrades an older Superlogical rex on PATH too'
+      rm "$RI/home/.local/bin/rex"
+      superlogical_rex "$RI/bin" "$OLDER"
+      When call install
+      The status should be success
+      The output should include 'restarted the idle server'
+      The contents of file "$RI/home/installer.log" should equal '--channel preview --user'
+    End
+
+    It 'leaves a server with sessions running, and says how to restart it'
+      STUB_LS=busy
+      export STUB_LS
+      When call install
+      The status should be success
+      The output should equal "ℹ️  Rex: $LATEST is installed; the running server keeps the old version. Restart it when convenient, which ends the programs in its sessions: systemctl --user restart rex.service"
+      The result of function restarts should equal 0
+    End
+
+    It 'does not restart when the sessions cannot be listed'
+      STUB_LS=fail
+      export STUB_LS
+      When call install
+      The status should be success
+      The output should include 'Restart it when convenient'
+      The result of function restarts should equal 0
+    End
+
+    It 'restarts nothing when rex.service is not running'
+      STUB_ACTIVE=no
+      export STUB_ACTIVE
+      When call install
+      The status should be success
+      The output should equal ''
+      The result of function restarts should equal 0
+    End
   End
 End

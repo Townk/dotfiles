@@ -8,22 +8,35 @@ set -eu
 # Numbered before the Rex hooks (59-62), so a fresh box has a server for them.
 #
 # Runs on every apply, not run_onchange: a run_onchange script is spent
-# however it ends, so one that met no network would never install Rex. The
-# skip, once Rex is there, is one `rex version`. To update Rex, or move it to
-# another channel, run the installer again by hand.
+# however it ends, so one that met no network would never install Rex. Once
+# Rex is there, the check is one `rex version` and one fetch of the channel's
+# latest version; a different version runs the installer again, which
+# upgrades it. The installer leaves a running server on the old binary, so an
+# upgrade restarts the server when it has no sessions, and otherwise says how.
 #
 # Never fails the apply: a failed download or install only warns.
 
 channel=preview
 installer=https://pkgs.superlogical.com/rex/install.sh
+releases="https://blob.superlogical.com/api/releases/rex/$channel"
 
 # Superlogical's rex answers `rex version` with "rex <version>"; the `rex` some
 # distros ship (Perl's Rex deployment tool) does not.
-is_rex() { [ -x "$1" ] && "$1" version 2>/dev/null | grep -q '^rex [0-9]'; }
+rex_version() { [ ! -x "$1" ] || "$1" version 2>/dev/null | sed -n '1s/^rex \([0-9][^ ]*\).*/\1/p'; }
+is_rex() { [ -n "$(rex_version "$1")" ]; }
 
-is_rex "$HOME/.local/bin/rex" && exit 0
-found="$(command -v rex 2>/dev/null || true)"
-[ -n "$found" ] && is_rex "$found" && exit 0
+had="$(rex_version "$HOME/.local/bin/rex")"
+if [ -z "$had" ] && found="$(command -v rex 2>/dev/null)"; then
+  had="$(rex_version "$found")"
+fi
+if [ -n "$had" ]; then
+  latest="$(curl -fsSL "$releases" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  if [ -z "$latest" ]; then
+    echo "⚠️  Rex: could not read the latest version from $releases; the next chezmoi apply tries again." >&2
+    exit 0
+  fi
+  [ "$latest" = "$had" ] && exit 0
+fi
 
 # `rex server install` talks to the account's systemd manager, which needs
 # XDG_RUNTIME_DIR; an apply from su, cron or a bare ssh command may lack it.
@@ -55,4 +68,13 @@ if command -v loginctl >/dev/null 2>&1 &&
    ! loginctl enable-linger "$user" 2>/dev/null; then
   echo "⚠️  Rex: the server stops when you log out. To keep it running, run: sudo loginctl enable-linger $user" >&2
 fi
+
+[ -n "$had" ] || exit 0
+systemctl --user is-active --quiet rex.service 2>/dev/null || exit 0
+case "$("$HOME/.local/bin/rex" --autostart=false ls --json 2>/dev/null || true)" in
+  *'"session_id"'*) ;;
+  *'"sessions"'*)
+    systemctl --user restart rex.service && echo "🔁  Rex: restarted the idle server on $latest." && exit 0 ;;
+esac
+echo "ℹ️  Rex: $latest is installed; the running server keeps the old version. Restart it when convenient, which ends the programs in its sessions: systemctl --user restart rex.service"
 {{- end }}
