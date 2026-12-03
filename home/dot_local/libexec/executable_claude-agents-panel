@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""claude-agents-panel: every running Claude Code session and Cursor agent, in a Rex side panel.
+"""claude-agents-panel: every running Claude Code and Grok Build session, in a Rex side panel.
 
 Lists background and interactive sessions grouped by urgency: NEEDS YOU,
 WORKING, IDLE. Under RECENT it lists the last 5 sessions of the start folder
-that are not running, both kinds by recency. Scripted `claude -p` sessions
-are left out. Sessions started with the zsh `claude` function in Rex are
-background sessions, so they show here and survive closing their tab. Cursor
-agents show when they run under `cursor-agent persist`; each row's name starts
-with the Claude or the Cursor glyph of the patched font.
+that are not running, both kinds by recency. Scripted `claude -p` and
+`grok -p` sessions are left out. Sessions started with the zsh `claude`
+function in Rex are background sessions, so they show here and survive
+closing their tab. A Grok session runs in the terminal it was started in;
+each row's name starts with the Claude glyph of the patched font, or a robot
+for Grok.
 ~/.config/mux/scripts/rex-agents-panel opens the panel as a floating layer
 (Cmd+Shift+A).
 
@@ -22,10 +23,10 @@ Keys:
   * R renames the session, with a troupe line dialog;
   * M opens the model chooser;
   * Ctrl+X stops the session, after a troupe confirm.
-A Cursor agent opens through ~/.local/libexec/cursor-bg-session instead, N
-starts one when the form's Agent is cursor, and R and M reach it only in its
-own tab; M offers Cursor's models, and Cursor keeps the one picked as its
-default for new agents too.
+A RECENT Grok session is resumed in a new tab with `grok --resume`, N starts
+one when the form's Agent is grok, and R and M reach it only in its own tab;
+M offers Grok's models, and Grok keeps the one picked as its default for new
+sessions too.
 The dialogs are floated by the mux shim (mux::form, mux::line, mux::confirm),
 never drawn in the panel itself.
 
@@ -36,9 +37,9 @@ Where the data comes from:
     session: the tool call under way, the turn's time, context use, subagents;
   * the session transcript: the last thing it said; for RECENT, the
     transcripts in ~/.claude/projects/<start folder>/ and their titles;
-  * `cursor-agent persist list` (CURSOR_BIN), ~/.config/cursor/chats/<md5 of the
-    folder>/<chat>/meta.json and the transcripts under ~/.cursor/projects:
-    the Cursor agents and chats;
+  * ~/.grok/active_sessions.json (GROK_HOME) and, under
+    ~/.grok/agent-host/sessions/<id>/, each session's meta.json, model and
+    session.sqlite: the Grok sessions, their titles and their messages;
   * Rex: which pane runs which session, and that pane's program status.
 
 Pure standard library. The colours come from the system palette through the
@@ -47,13 +48,13 @@ dialog standard in theme-common.zsh and pick-common.zsh.
 """
 
 from datetime import datetime
-import hashlib
 import json
 import os
 import re
 import select
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -73,9 +74,9 @@ from theme_palette import load_palette, palette_json_path  # noqa: E402
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
 BRIDGE_DIR = os.path.join(CLAUDE, "agents-panel")
-CURSOR_BIN = os.environ.get("CURSOR_BIN", "cursor-agent")
-CURSOR_PROJECTS = os.path.join(HOME, ".cursor", "projects")
-CURSOR_CHATS = os.path.join(HOME, ".config", "cursor", "chats")
+GROK_HOME = os.environ.get("GROK_HOME") or os.path.join(HOME, ".grok")
+GROK_ACTIVE = os.path.join(GROK_HOME, "active_sessions.json")
+GROK_SESSIONS = os.path.join(GROK_HOME, "agent-host", "sessions")
 REFRESH_SECONDS = 2.0
 SELF_BLOCK = os.environ.get("REX_BLOCK", "")
 
@@ -488,10 +489,10 @@ def is_claude(word):
     return os.path.basename(word) == "claude"
 
 
-def is_cursor(word):
-    """The Cursor CLI: `agent` or `cursor-agent`, or the node it runs as, which
-    ps names by its path in cursor-agent's versions folder."""
-    return os.path.basename(word) in ("agent", "cursor-agent") or "cursor-agent/versions/" in word
+def is_grok(word):
+    """The Grok CLI: `grok`, or the agent-host binary it runs as."""
+    name = os.path.basename(word)
+    return name == "grok" or name.startswith("agent-host")
 
 
 def rex_map():
@@ -553,20 +554,6 @@ def find_pane(agent, panes):
         for p in panes:
             if p.get("title") and p["title"].strip() == agent["name"].strip():
                 return p
-    return None
-
-
-def find_cursor_pane(session, panes):
-    """The pane attached to a Cursor persistent session: the one whose tree runs
-    the Cursor CLI with `persist attach <session>`."""
-    tree = lambda p: p.get("tree") or [(p.get("pid"), p.get("args") or "")]
-    for p in panes:
-        for _, args in tree(p):
-            words = args.split()
-            for at in range(1, len(words) - 2):
-                if (words[at:at + 2] == ["persist", "attach"] and words[at + 2].strip("'\"") == session
-                        and any(is_cursor(w) for w in words[:at])):
-                    return p
     return None
 
 
@@ -693,66 +680,54 @@ def claude_rows(my_session, my_window, start_cwd, cache, panes):
     return agents, recent_sessions(start_cwd, {a.get("sessionId") for a in raw}, listed, cache)
 
 
-# ---- Cursor ----
+# ---- Grok ----
 #
-# `agent persist` runs a Cursor agent in the background, on a tmux server of
-# its own (`tmux -L cursor-agent`). `agent persist list` is the only listing,
-# in plain text; the chats and their transcripts are files under HOME.
+# Grok Build lists the sessions it has open, with their pid and folder, in
+# active_sessions.json. Each session keeps its title and folders in
+# sessions/<id>/meta.json, its model in grok-session-model, and its messages
+# in session.sqlite: a key-value table whose values include each message as
+# JSON. A session runs in the terminal it was started in, so there is no
+# background one to attach to.
 
 
-def parse_persist_list(text):
-    """`agent persist list`'s sessions, as dicts: task, status, session, chat, workspace.
-
-    Each starts at a "Task:" line, the session's pane title, and its fields
-    follow, indented. chat is "" before the chat exists (`Chat ID: -`).
-    """
-    sessions = []
-    for line in text.splitlines():
-        key, sep, value = line.strip().partition(":")
-        if not sep:
-            continue
-        if key == "Task":
-            sessions.append({"task": value.strip(), "chat": ""})
-        elif sessions and key in ("Status", "Session", "Chat ID", "Workspace"):
-            field = "chat" if key == "Chat ID" else key.lower()
-            sessions[-1][field] = "" if value.strip() == "-" else value.strip()
-    return [s for s in sessions if s.get("session")]
+def grok_dir(sid):
+    return os.path.join(GROK_SESSIONS, sid)
 
 
-def cursor_slug(cwd):
-    """The folder name Cursor keeps a working folder's transcripts under."""
-    return re.sub(r"[^A-Za-z0-9]+", "-", cwd or "").strip("-")
-
-
-def cursor_transcript(cwd, chat):
-    return os.path.join(CURSOR_PROJECTS, cursor_slug(cwd), "agent-transcripts", chat, f"{chat}.jsonl")
-
-
-def cursor_meta(cwd, chat):
-    """A chat's meta.json, filed under the md5 of its real working folder; {} when none."""
-    digest = hashlib.md5(os.path.realpath(cwd).encode()).hexdigest()
-    meta = read_json(os.path.join(CURSOR_CHATS, digest, chat, "meta.json"))
+def grok_meta(sid):
+    """A session's meta.json; {} when none."""
+    meta = read_json(os.path.join(grok_dir(sid), "meta.json"))
     return meta if isinstance(meta, dict) else {}
 
 
-def cursor_text(row):
-    """A Cursor transcript row's text, one-lined. A message of the person's
-    comes wrapped (<timestamp>, <user_query>): only what they typed is kept."""
-    content = (row.get("message") or {}).get("content") or []
+def grok_model(sid):
+    """The model a session is on, as Grok names it ("grok-4.7"); "" when unknown."""
+    try:
+        with open(os.path.join(grok_dir(sid), "grok-session-model"), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def grok_text(row):
+    """A Grok message's text, one-lined. What the person typed comes wrapped
+    (<timestamp>, <user_query>) and only that is kept; a user message with no
+    <user_query> is context Grok added, so it gives ""."""
+    content = row.get("content") or []
     text = " ".join(p.get("text") or "" for p in content if isinstance(p, dict) and p.get("type") == "text")
     if row.get("role") == "user":
-        text = re.sub(r"<timestamp>.*?</timestamp>", "", text, flags=re.S)
         query = re.search(r"<user_query>(.*?)</user_query>", text, re.S)
-        text = query.group(1) if query else text
+        text = query.group(1) if query else ""
     return one_line(text)
 
 
-def cursor_entry(path, cache):
-    """What a Cursor transcript tells the panel, cached by (path, mtime): first
+def grok_entry(sid, cache):
+    """What a session's messages tell the panel, cached by (path, mtime): first
     (the first thing typed), asked (the last), said (the last reply)."""
+    path = os.path.join(grok_dir(sid), "session.sqlite")
     try:
-        mtime = os.path.getmtime(path)
-    except OSError:
+        mtime = max(os.path.getmtime(p) for p in (path, path + "-wal") if os.path.exists(p))
+    except ValueError:
         return {"first": "", "asked": "", "said": ""}
     entry = cache.get((path, mtime))
     if entry is None:
@@ -760,169 +735,141 @@ def cursor_entry(path, cache):
             del cache[stale]
         entry = {"first": "", "asked": "", "said": ""}
         try:
-            with open(path, encoding="utf-8", errors="replace") as f:
-                for line in f:
-                    try:
-                        row = json.loads(line)
-                    except ValueError:
-                        continue
-                    text = cursor_text(row) if isinstance(row, dict) else ""
-                    if not text:
-                        continue
-                    if row.get("role") == "user":
-                        entry["first"] = entry["first"] or text
-                        entry["asked"] = text
-                    elif row.get("role") == "assistant":
-                        entry["said"] = text
-        except OSError:
-            pass
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)
+            try:
+                rows = db.execute("SELECT value FROM cursorDiskKV WHERE substr(value, 1, 8) = ? ORDER BY rowid",
+                                  (b'{"role":',)).fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            rows = []
+        for (value,) in rows:
+            try:
+                row = json.loads(value)
+            except ValueError:
+                continue
+            text = grok_text(row) if isinstance(row, dict) else ""
+            if not text:
+                continue
+            if row.get("role") == "user":
+                entry["first"] = entry["first"] or text
+                entry["asked"] = text
+            elif row.get("role") == "assistant":
+                entry["said"] = text
         cache[(path, mtime)] = entry
     return entry
 
 
-def cursor_group(task, status, held=False):
-    """A Cursor session's group, and what it needs from the person when blocked.
-
-    held: a persistent session with no chat yet, waiting at a prompt before its
-    first turn — the Workspace Trust question. Otherwise its pane title (task)
-    says what it is doing ("Cursor Agent - ⏳ Working", "… - ✅ Ready"), and
-    Rex's program status counts as for Claude.
-    """
+def grok_group(status):
+    """A running session's group from its pane's program status, and what it
+    needs from the person when blocked."""
     status = status or {}
-    if held:
-        return "blocked", "Workspace trust"
-    if status.get("state") == "blocked" and status.get("kind"):
+    if status.get("state") == "blocked":
         return "blocked", {"permission": "Your permission", "question": "An answer from you",
-                           "auth": "A sign-in"}.get(status["kind"], "Your reply")
-    return ("working" if "Working" in task else "idle"), None
+                           "auth": "A sign-in"}.get(status.get("kind"), "Your reply")
+    return ("working" if status.get("state") == "working" else "idle"), None
 
 
-def cursor_recent(start_cwd, live_chats, cache, limit=5):
-    """The start folder's newest Cursor chats that are not running, as panel rows
-    (group "recent"). A chat with no conversation, or a subagent's, is not one to reopen."""
-    folder = os.path.join(CURSOR_CHATS, hashlib.md5(os.path.realpath(start_cwd).encode()).hexdigest())
-    try:
-        chats = os.listdir(folder)
-    except OSError:
-        chats = []
-    found = []
-    for chat in chats:
-        meta = read_json(os.path.join(folder, chat, "meta.json"))
-        if not isinstance(meta, dict) or not meta.get("hasConversation") or meta.get("isSubagent"):
-            continue
-        if chat not in live_chats:
-            found.append((meta.get("updatedAtMs") or meta.get("createdAtMs") or 0, chat, meta))
-    rows = []
-    for when, chat, meta in sorted(found, key=lambda f: f[0], reverse=True)[:limit]:
-        cwd = meta.get("cwd") or start_cwd
-        entry = cursor_entry(cursor_transcript(cwd, chat), cache)
-        facts = [("said", entry["said"])] if entry["said"] else []
-        facts += [("folder", short_dir(cwd)), ("kind", "Cursor chat, not running; Enter reopens it in a new tab")]
-        rows.append({
-            "key": chat, "id": chat, "pid": None, "kind": "recent",
-            "name": one_line(meta.get("title") or "") or entry["first"] or chat[:8], "cwd": cwd,
-            "group": "recent", "model": None, "pane": None, "where": "", "where_kind": "none", "age": age(when),
-            "sub": f"not running · {short_dir(cwd)}", "facts": facts, "lost": False,
-            "provider": "cursor", "at": when,
-        })
-    return rows
-
-
-CHAT_DB = re.compile(r"/([0-9a-f]{32})/([0-9a-f-]{36})/store\.db$")
-
-
-def open_chat(pid):
-    """The chat an interactive Cursor agent is in: (chat id, its meta.json), or (None, {}).
-
-    Its command line does not name one; it keeps the chat's store.db open (one
-    lsof per agent and refresh). A subagent's, open beside it, has no meta.json
-    or says isSubagent; of several left, the one updated last.
-    """
-    _, out = run(["lsof", "-Fn", "-p", str(pid)])
-    chat, meta = None, {}
-    for line in out.splitlines():
-        found = CHAT_DB.search(line) if line.startswith("n" + CURSOR_CHATS + "/") else None
-        if not found:
-            continue
-        info = read_json(os.path.join(CURSOR_CHATS, found.group(1), found.group(2), "meta.json"))
-        if not isinstance(info, dict) or info.get("isSubagent"):
-            continue
-        if chat is None or (info.get("updatedAtMs") or 0) > (meta.get("updatedAtMs") or 0):
-            chat, meta = found.group(2), info
-    return chat, meta
-
-
-def interactive_cursors(panes):
-    """(pane, pid) for each pane running the Cursor CLI in the foreground: not a
-    `persist` attach (listed by persist list) and not its worker-server."""
-    found = []
-    for p in panes:
-        for pid, args in p.get("tree") or []:
-            words = args.split()
-            if words and is_cursor(words[0]) and "persist" not in words and "worker-server" not in words:
-                found.append((p, pid))
-                break
-    return found
-
-
-def cursor_row(key, chat, cwd, task, held, pane, pid, cache, my_session, my_window):
-    """A running Cursor session's row: a persistent one (pid None) or an interactive one."""
+def grok_row(sid, cwd, pid, pane, cache, my_session, my_window):
     status = pane_status(pane)
-    group, needs = cursor_group(task, status, held)
-    meta = cursor_meta(cwd, chat) if chat else {}
-    entry = cursor_entry(cursor_transcript(cwd, chat), cache) if chat else {}
+    group, needs = grok_group(status)
+    meta = grok_meta(sid)
+    entry = grok_entry(sid, cache)
+    model = grok_model(sid)
     where, where_kind = where_of(pane, my_session, my_window)
-    now = one_line(status["msg"]) if status and status.get("msg") else ""
+    now = one_line(status.get("msg")) if group == "working" else ""
     facts = [("needs", needs, "warn")] if needs else []
     if now:
         facts.append(("now", now))
-    if entry.get("asked"):
+    if entry["asked"]:
         facts.append(("asked", entry["asked"]))
-    if entry.get("said"):
+    if entry["said"]:
         facts.append(("said", entry["said"]))
-    kind = "Cursor persistent session" if pid is None else f"Cursor agent in a terminal (pid {pid})"
-    facts += [("title", task), ("kind", kind), ("folder", short_dir(cwd))]
+    if model:
+        facts.append(("model", model))
+    facts += [("kind", f"Grok session in a terminal (pid {pid})"), ("folder", short_dir(cwd))]
     sub = {"blocked": "waiting for you", "working": now or "working", "idle": "idle"}[group]
     return {
-        "key": key, "id": key if pid is None else chat, "chat": chat, "pid": pid,
-        "kind": "background" if pid is None else "interactive",
-        "name": one_line(meta.get("title") or "") or entry.get("first") or key, "cwd": cwd,
-        "group": group, "model": None, "pane": pane, "where": where, "where_kind": where_kind,
+        "key": sid, "id": sid, "pid": pid, "kind": "interactive",
+        "name": one_line(meta.get("title") or "") or entry["first"] or sid[:8], "cwd": cwd,
+        "group": group, "model": model_tag(model), "pane": pane, "where": where, "where_kind": where_kind,
         "age": age(meta.get("createdAtMs")), "sub": f"{sub} · {short_dir(cwd)}", "facts": facts,
-        "lost": False, "provider": "cursor",
+        "lost": False, "provider": "grok",
     }
 
 
-def cursor_rows(my_session, my_window, start_cwd, cache, panes):
-    """The running Cursor sessions — persistent ones, and the CLI in a pane's
-    foreground — and the start folder's RECENT chats: (running, recent).
+def grok_headless(sid):
+    """Whether a session is a scripted `grok -p` one."""
+    return os.path.exists(os.path.join(grok_dir(sid), "grok-headless"))
 
-    No persistent ones when the CLI is missing or fails: the other rows do not depend on it.
+
+def grok_recent(start_cwd, live, cache, limit=5):
+    """The start folder's newest Grok sessions that are not running, as panel rows
+    (group "recent"). A subagent's session names no folder, so it never matches;
+    an archived, a scripted or an empty one is not one to reopen."""
+    try:
+        sids = os.listdir(GROK_SESSIONS)
+    except OSError:
+        sids = []
+    here = os.path.realpath(start_cwd)
+    found = []
+    for sid in sids:
+        meta = grok_meta(sid)
+        folders = meta.get("workspacePaths") or []
+        if (sid in live or meta.get("isArchived") or not folders
+                or os.path.realpath(folders[0]) != here or grok_headless(sid)):
+            continue
+        found.append((meta.get("updatedAtMs") or meta.get("createdAtMs") or 0, sid, meta, folders[0]))
+    rows = []
+    for when, sid, meta, cwd in sorted(found, key=lambda f: f[0], reverse=True):
+        entry = grok_entry(sid, cache)
+        if not entry["first"]:
+            continue
+        model = grok_model(sid)
+        facts = [("said", entry["said"])] if entry["said"] else []
+        facts += [("model", model)] if model else []
+        facts += [("folder", short_dir(cwd)), ("kind", "Grok session, not running; Enter reopens it in a new tab")]
+        rows.append({
+            "key": sid, "id": sid, "pid": None, "kind": "recent",
+            "name": one_line(meta.get("title") or "") or entry["first"], "cwd": cwd,
+            "group": "recent", "model": model_tag(model), "pane": None, "where": "", "where_kind": "none",
+            "age": age(when), "sub": f"not running · {short_dir(cwd)}", "facts": facts, "lost": False,
+            "provider": "grok", "at": when,
+        })
+        if len(rows) == limit:
+            break
+    return rows
+
+
+def grok_rows(my_session, my_window, start_cwd, cache, panes):
+    """The running Grok sessions and the start folder's RECENT ones: (running, recent).
+
+    Running means listed in active_sessions.json with its pid still Grok: a
+    session that ended badly can stay listed.
     """
-    code, out = run([CURSOR_BIN, "persist", "list"])
-    sessions = parse_persist_list(out) if code == 0 else []
-    agents = [cursor_row(s["session"], s["chat"], s.get("workspace") or HOME, s["task"], not s["chat"],
-                         find_cursor_pane(s["session"], panes), None, cache, my_session, my_window)
-              for s in sessions]
-    live_chats = {s["chat"] for s in sessions}
-    for pane, pid in interactive_cursors(panes):
-        chat, meta = open_chat(pid)
-        title = (run_json(["rex", "block", "call", "-b", pane["block"], "title"]) or {}).get("title") or ""
-        agents.append(cursor_row(chat or f"pid:{pid}", chat, meta.get("cwd") or pane.get("cwd") or HOME,
-                                 title, False, pane, pid, cache, my_session, my_window))
-        live_chats.add(chat)
-    return agents, cursor_recent(start_cwd, live_chats, cache)
+    active = read_json(GROK_ACTIVE)
+    active = [s for s in active if isinstance(s, dict)] if isinstance(active, list) else []
+    table = process_table() if active else {}
+    agents = []
+    for s in active:
+        sid, pid = s.get("session_id"), s.get("pid")
+        args = table.get(pid, (None, ""))[1].split()
+        if not sid or not args or not is_grok(args[0]) or grok_headless(sid):
+            continue
+        agents.append(grok_row(sid, s.get("cwd") or HOME, pid, find_pane({"pid": pid}, panes), cache,
+                               my_session, my_window))
+    return agents, grok_recent(start_cwd, {a["key"] for a in agents}, cache)
 
 
 def collect(my_session, my_window, start_cwd, cache):
-    """Every running session, Claude's and Cursor's, most urgent first, then the
+    """Every running session, Claude's and Grok's, most urgent first, then the
     start folder's RECENT ones of both, newest first, 5 at most."""
     panes = rex_map()
     claude_live, claude_recent = claude_rows(my_session, my_window, start_cwd, cache, panes)
-    cursor_live, cursor_recent = cursor_rows(my_session, my_window, start_cwd, cache, panes)
+    grok_live, grok_recent = grok_rows(my_session, my_window, start_cwd, cache, panes)
     order = {"blocked": 0, "working": 1, "idle": 2}
-    live = sorted(claude_live + cursor_live, key=lambda x: order[x["group"]])
-    recent = sorted(claude_recent + cursor_recent, key=lambda x: x["at"], reverse=True)[:5]
+    live = sorted(claude_live + grok_live, key=lambda x: order[x["group"]])
+    recent = sorted(claude_recent + grok_recent, key=lambda x: x["at"], reverse=True)[:5]
     return live + recent
 
 
@@ -1003,14 +950,10 @@ ATTACH = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --attach "$1"; 
 RESUME = ('start=$(date +%s); ~/.local/libexec/claude-bg-session --resume "$1"; '
           '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session --resume %s ended at once. '
           'Press Enter to close this tab. " "$1"; read -r _; }')
-# The same two for Cursor: a persistent session attached, and a chat that is
-# not running resumed in the foreground, both by cursor-bg-session.
-CURSOR_ATTACH = ('start=$(date +%s); ~/.local/libexec/cursor-bg-session --attach "$1"; '
-                 '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ncursor-bg-session --attach %s ended at once. '
-                 'Press Enter to close this tab. " "$1"; read -r _; }')
-CURSOR_RESUME = ('start=$(date +%s); ~/.local/libexec/cursor-bg-session --resume "$1"; '
-                 '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ncursor-bg-session --resume %s ended at once. '
-                 'Press Enter to close this tab. " "$1"; read -r _; }')
+# The same for a RECENT Grok session, resumed in the foreground of the tab.
+GROK_RESUME = ('start=$(date +%s); grok --resume "$1"; '
+               '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ngrok --resume %s ended at once. '
+               'Press Enter to close this tab. " "$1"; read -r _; }')
 
 
 def open_agent(agent, my_session):
@@ -1026,8 +969,8 @@ def open_agent(agent, my_session):
         mux('_mux_rx_show_window "$1" "$2"', pane["session"], pane["window"])
         return None
     recent = agent["kind"] == "recent"
-    if agent["provider"] == "cursor":
-        script = CURSOR_RESUME if recent else CURSOR_ATTACH
+    if agent["provider"] == "grok":
+        script = GROK_RESUME
     else:
         script = RESUME if recent else ATTACH
     # --interactive: the tab has what ~/.zshrc sets up (the theme, mise's PATH), as a pane opened by hand does.
@@ -1058,8 +1001,6 @@ def reach(agent, label):
     pane = agent["pane"]
     if pane:
         return pane["block"], None, None
-    if agent["provider"] == "cursor":
-        return None, None, "It has no tab; open it with Enter first"
     if agent["kind"] != "background":
         return None, None, "It runs outside Rex, so it cannot be reached from here"
     made = run_json(["rex", "api", "call", "-s", SELF_BLOCK, "session.new_block", json.dumps({
@@ -1102,7 +1043,7 @@ def submit_command(block, command, prompt=prompt_text):
     command would be sent to the model as part of the draft. So Enter is pressed
     only once the prompt reads as the command alone; otherwise what was typed
     is taken back and the draft is left as it was. prompt reads the prompt off
-    the screen: Claude's, or Cursor's (cursor_prompt_text).
+    the screen: Claude's, or Grok's (grok_prompt_text).
     """
     run(["rex", "send", "-b", block, command])
     if await_screen(block, lambda t: prompt(t) == command, 2):
@@ -1123,8 +1064,8 @@ def rename_agent(agent, new_name):
     block, temp, error = reach(agent, "rename")
     if error:
         return error
-    if agent["provider"] == "cursor":
-        return rename_cursor(agent, new_name, block)
+    if agent["provider"] == "grok":
+        return rename_grok(agent, new_name, block)
     sent = submit_command(block, f"/rename {new_name}")
     time.sleep(2 if sent else 0)
     if temp:
@@ -1138,34 +1079,33 @@ def rename_agent(agent, new_name):
     return "Sent /rename, but the name has not changed; the session may be busy with a prompt"
 
 
-def cursor_prompt_text(text):
-    """What a Cursor agent's prompt ("→ …") holds, read off its screen; None when no prompt shows.
-
-    Its model picker draws under the prompt, and the picker's cursor row starts
-    with → too: while the picker is open, only the lines above it count.
-    """
-    lines = text.splitlines()
-    if cursor_picker_open(text):
-        heads = [i for i, line in enumerate(lines) if CURSOR_PICKER_HEAD.match(line)]
-        lines = lines[:heads[-1]] if heads else lines
-    found = [line for line in lines if line.lstrip().startswith("→")]
-    return found[-1].strip()[1:].strip() if found else None
+GROK_PROMPT = re.compile(r"^\s*│\s*❯ ?(.*?)\s*│\s*$")
 
 
-def rename_cursor(agent, new_name, block):
-    """Type /rename into a Cursor agent's tab. Cursor writes the name to the
-    chat's meta.json as the title at once; a chat not made yet says it on screen."""
-    if not submit_command(block, f"/rename {new_name}", cursor_prompt_text):
-        return DRAFT
-    if agent.get("chat"):
-        renamed = lambda: cursor_meta(agent["cwd"], agent["chat"]).get("title") == new_name
-    else:
-        renamed = lambda: f"Renamed chat to {new_name}" in screen_tail(read_screen(block), 4)
-    deadline = time.time() + 3
+def grok_prompt_text(text):
+    """What a Grok session's prompt ("│ ❯ … │", in a box) holds, read off its
+    screen; None when no prompt shows. The conversation's own ❯ lines are not boxed."""
+    found = [m.group(1) for m in map(GROK_PROMPT.match, text.splitlines()) if m]
+    return found[-1].strip() if found else None
+
+
+def grok_confirm(check, seconds):
+    """Poll check() until it holds; False when it never did in time."""
+    deadline = time.time() + seconds
     while time.time() < deadline:
-        if renamed():
-            return f"Renamed to {new_name}"
+        if check():
+            return True
         time.sleep(0.25)
+    return False
+
+
+def rename_grok(agent, new_name, block):
+    """Type /rename into a Grok session's tab. Grok writes the name to the
+    session's meta.json as the title at once."""
+    if not submit_command(block, f"/rename {new_name}", grok_prompt_text):
+        return DRAFT
+    if grok_confirm(lambda: grok_meta(agent["key"]).get("title") == new_name, 3):
+        return f"Renamed to {new_name}"
     return "Sent /rename, but the name has not changed; the session may be busy with a prompt"
 
 
@@ -1280,73 +1220,36 @@ def set_model(agent, family):
             run(["rex", "block", "close", temp])
 
 
-# ---- changing a Cursor agent's model ----
+# ---- changing a Grok session's model ----
 #
-# Cursor has no "this session only": its picker, `/model NAME` and its
-# one-word model commands all save the model in its cli-config.json, the
-# default for every new agent. `/model NAME` opens the picker filtered to NAME
-# while it is typed, the cursor on the first match, and Enter there picks it.
-# With no match no picker opens, and Enter would open the whole one. So Enter
-# is pressed only once the picker shows a row for NAME; the footer then names
-# the model in use.
+# Grok has no "this session only": `/model NAME` switches the session and saves
+# NAME as the default for every new one. It takes NAME as typed, so the panel
+# types it and reads the model the session writes to grok-session-model.
 
-CURSOR_MODELS = ("auto", "composer-2.5", "claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon")
-CURSOR_PICKER_HINT = "Enter to select"
-CURSOR_PICKER_HEAD = re.compile(r'^\s*(Models matching ".*"|Available models)')
-CURSOR_ROW = re.compile(r"^\s*→\s+(.+?)(?:\s{2,}.*)?$")
+GROK_MODELS = ("grok-4.7", "claude-opus-5-5", "claude-sonnet-5-5", "gpt-6.2-sol", "gemini-4-neon")
 
 
-def cursor_picker_open(text):
-    return CURSOR_PICKER_HINT in screen_tail(text)
-
-
-def cursor_picker_pick(text, model):
-    """The model under the picker's cursor while the picker shows model's matches, or ""."""
-    lines = text.splitlines()
-    heads = [i for i, line in enumerate(lines) if line.strip().startswith(f'Models matching "{model}"')]
-    if not heads or not cursor_picker_open(text):
-        return ""
-    rows = (CURSOR_ROW.match(line) for line in lines[heads[-1] + 1:])
-    return next((m.group(1).strip() for m in rows if m), "")
-
-
-def set_cursor_model(agent, model):
-    """Change a Cursor agent's model, which Cursor also keeps as its default. Returns a message for the status line."""
+def set_grok_model(agent, model):
+    """Change a Grok session's model, which Grok also keeps as its default. Returns a message for the status line."""
     if agent["group"] == "blocked":
         return "It is waiting on a prompt; answer that first, then change the model"
     block, _, error = reach(agent, "model")
     if error:
         return error
-    if cursor_picker_open(read_screen(block)):
-        return "Its model picker is already open; finish there first"
-    command = f"/model {model}"
-    run(["rex", "send", "-b", block, command])
-    text = await_screen(block, lambda t: cursor_prompt_text(t) == command and cursor_picker_pick(t, model), 3)
-    name = cursor_picker_pick(text, model)
-    if not name:
-        alone = cursor_prompt_text(read_screen(block)) == command
-        for _ in command:
-            run(["rex", "send-key", "-b", block, "backspace"])
-        return f"Cursor has no {model} model to pick" if alone else DRAFT
-    run(["rex", "send-key", "-b", block, "enter"])
-    text = await_screen(block, lambda t: not cursor_picker_open(t), 5)
-    if not text:
-        return "The model picker did not answer; look at the session"
-    if any(line.strip().startswith(name) for line in screen_tail(text, 5).splitlines()):
-        return f"Now on {name}; Cursor keeps it as the default for new agents too"
-    return f"Asked for {name}, but the session did not confirm it; look at the session"
+    if not submit_command(block, f"/model {model}", grok_prompt_text):
+        return DRAFT
+    if grok_confirm(lambda: grok_model(agent["key"]) == model, 5):
+        return f"Now on {model}; Grok keeps it as the default for new sessions too"
+    return f"Asked for {model}, but the session did not confirm it; look at the session"
 
 
 def kill_agent(agent):
-    if agent["provider"] == "cursor" and agent["kind"] == "interactive":
+    if agent["provider"] == "grok":
         try:
             os.kill(agent["pid"], signal.SIGTERM)
-            return "Stopped; its chat is kept"
+            return "Stopped; resume it with grok --resume"
         except OSError as e:
             return f"Could not stop it: {e.strerror}"
-    if agent["provider"] == "cursor":
-        code, _ = run([CURSOR_BIN, "persist", "stop", agent["id"]], timeout=20)
-        return "Stopped; its chat is kept" if code == 0 else "cursor-agent persist stop failed"
     if agent["kind"] == "recent":
         # Not running: nothing to stop, only an entry to take off the list.
         code, _ = run(["claude", "rm", agent["id"]], timeout=20)
@@ -1363,8 +1266,9 @@ def kill_agent(agent):
     return "Nothing to stop"
 
 
-NEW_MODELS = ("default",) + MODEL_CHOICES  # "default": no --model, the account's own
-PROVIDERS = ("claude", "cursor")  # the first is the default
+NEW_MODELS = ("default",) + MODEL_CHOICES + GROK_MODELS  # "default": no --model, the agent's own
+PROVIDERS = ("claude", "grok")  # the first is the default
+PROVIDER_MODELS = {"claude": MODEL_CHOICES, "grok": GROK_MODELS}
 
 
 def new_agent_form(cwd):
@@ -1391,6 +1295,8 @@ def parse_new_agent(out):
         return None, f"No such folder: {folder}"
     model = answer.get("model") or "default"
     provider = answer.get("provider") if answer.get("provider") in PROVIDERS else PROVIDERS[0]
+    if model != "default" and model not in PROVIDER_MODELS[provider]:
+        return None, f"{provider} has no {model} model; pick default or one of " + ", ".join(PROVIDER_MODELS[provider])
     return {"cwd": cwd, "provider": provider, "model": None if model == "default" else model,
             "prompt": str(answer.get("prompt") or "")}, None
 
@@ -1409,19 +1315,18 @@ def new_agent_argv(prompt, model):
 START = ('start=$(date +%s); ~/.local/libexec/claude-bg-session "$@"; '
          '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\nclaude-bg-session ended at once. '
          'Press Enter to close this tab. "; read -r _; }')
-# A new Cursor agent: `agent persist`, attached in this tab, by cursor-bg-session.
-# Never with --trust: the Workspace Trust question is the person's to answer.
-CURSOR_START = ('start=$(date +%s); ~/.local/libexec/cursor-bg-session "$@"; '
-                '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ncursor-bg-session ended at once. '
-                'Press Enter to close this tab. "; read -r _; }')
+# A new Grok session, in the foreground of this tab.
+GROK_START = ('start=$(date +%s); grok "$@"; '
+              '[ $(( $(date +%s) - start )) -ge 3 ] || { printf "\\ngrok ended at once. '
+              'Press Enter to close this tab. "; read -r _; }')
 
 
 def new_agent(wanted, my_session):
     """Start the agent the N form describes in a tab of its own, attached.
     Returns an error message or None."""
-    # The wrapper adds `claude --bg` or `agent persist`; the rest is the same.
+    # The script adds `claude --bg` or `grok`; the rest is the same.
     args = new_agent_argv(wanted["prompt"], wanted["model"])[2:]
-    script = CURSOR_START if wanted["provider"] == "cursor" else START
+    script = GROK_START if wanted["provider"] == "grok" else START
     code, _ = mux('mux::new_tab --interactive --session "$1" --name "$2" --cwd "$3" -- sh -c "$4" sh "${@:5}"',
                   my_session, wanted["provider"], wanted["cwd"], script, *args)
     return None if code == 0 else "Rex could not open a tab"
@@ -1521,8 +1426,8 @@ def model_chooser(chosen, choices=MODEL_CHOICES):
     return segs
 
 
-# Before each row's name: the font's fa-claude and usr-cursor-ai glyphs (as ai-commit's harness picker).
-PROVIDER_TAG = {"claude": "\U0010E861 ", "cursor": "\U0010FB00 "}
+# Before each row's name: the font's fa-claude glyph, and fa-robot for Grok (the font has no Grok logo).
+PROVIDER_TAG = {"claude": "\U0010E861 ", "grok": "\uF544 "}
 GLYPH = {"blocked": ("▲", "blocked"), "working": ("●", "working"), "idle": ("○", "dim"), "recent": ("○", "dim")}
 GROUP_TITLE = {"blocked": "NEEDS YOU", "working": "WORKING", "idle": "IDLE", "recent": "RECENT"}
 NBSP = " "
@@ -1731,7 +1636,7 @@ class Panel:
             # Nothing running: say so, above the folder's RECENT ones if it has any.
             lines.append(paint([], width))
             lines.append(paint([("bold", " No agents running")], width))
-            lines.append(paint([("dim", " Any claude you start in a tab shows up here.")], width))
+            lines.append(paint([("dim", " Any claude or grok you start in a tab shows up here.")], width))
             lines.append(paint([("key", " N"), ("hint", NBSP + "starts a background agent")], width))
             if not self.agents:
                 return lines, 0, 1
@@ -2008,17 +1913,17 @@ class Panel:
                 open_detached(a, self.my_session)
                 return True
             self.say(error)
-        elif key == "ctrl+x" and a["provider"] == "cursor" and a["kind"] == "recent":
-            self.say("Not running; a Cursor chat is kept, not removed")
+        elif key == "ctrl+x" and a["provider"] == "grok" and a["kind"] == "recent":
+            self.say("Not running; a Grok session is kept, not removed")
         elif key in ("r", "m") and a["kind"] == "recent":
             self.say("Not running; open it first")
         elif key == "r":
             self.ask_rename(a)
         elif key == "m":
-            cursor = a["provider"] == "cursor"
-            self.choices = CURSOR_MODELS if cursor else MODEL_CHOICES
-            change = set_cursor_model if cursor else set_model
-            now = (a["model"] or ("", ""))[1].split(" ")[0]
+            grok = a["provider"] == "grok"
+            self.choices = GROK_MODELS if grok else MODEL_CHOICES
+            change = set_grok_model if grok else set_model
+            now = grok_model(a["key"]) if grok else (a["model"] or ("", ""))[1].split(" ")[0]
             self.choice = self.choices.index(now) if now in self.choices else 0
             self.mode = "choose"
             self.choose_done = lambda family: (

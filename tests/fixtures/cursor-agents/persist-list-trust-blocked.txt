@@ -1,8 +1,0 @@
-1 persistent session:
-
-Task: my-mac.local
-  Status: Detached (running in background)
-  Session: cursor-cursor-persist-probe-b79188b078-1-18a12d
-  Chat ID: -
-  Workspace: /private/tmp/cursor-persist-probe
-  Attach: agent persist attach cursor-cursor-persist-probe-b79188b078-1-18a12d

@@ -1,1 +1,0 @@
-No Cursor-managed persistent sessions.

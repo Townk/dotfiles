@@ -1,8 +1,0 @@
-1 persistent session:
-
-Task: Cursor Agent - ✅ Ready
-  Status: Detached (running in background)
-  Session: cursor-cursor-persist-probe-b79188b078-1-532758
-  Chat ID: acf1eadc-8a64-4501-85a5-f4fcf14a0735
-  Workspace: /private/tmp/cursor-persist-probe
-  Attach: agent persist attach cursor-cursor-persist-probe-b79188b078-1-532758

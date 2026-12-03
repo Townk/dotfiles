@@ -12,8 +12,6 @@
 # the viewers' spec does.
 
 PANEL="$SHELLSPEC_PROJECT_ROOT/home/dot_local/libexec/executable_claude-agents-panel"
-FIX="$SHELLSPEC_PROJECT_ROOT/tests/fixtures/cursor-agents"
-
 # Run Python with the panel loaded as `panel`.
 panel_py() {
   python3 -c 'import json, os, sys
@@ -27,15 +25,14 @@ _loader.exec_module(panel)
 
 Describe 'claude-agents-panel'
   setup() {
-    export PANEL FIX
+    export PANEL
     export THEME_PYLIB_DIR="$SHELLSPEC_PROJECT_ROOT/home/dot_local/lib"
     # No __pycache__ in the source tree: chezmoi deploys from disk.
     export PYTHONDONTWRITEBYTECODE=1
     export HOME="$SHELLSPEC_TMPBASE/panel-home"
     mkdir -p "$HOME"
-    unset THEME_PALETTE_JSON XDG_CACHE_HOME XDG_CONFIG_HOME
-    # Never the real Cursor CLI: an example that wants one stubs it here.
-    export CURSOR_BIN="$SHELLSPEC_TMPBASE/no-cursor-agent"
+    # Grok's files under the fake HOME, never the real ~/.grok.
+    unset THEME_PALETTE_JSON XDG_CACHE_HOME XDG_CONFIG_HOME GROK_HOME
   }
   BeforeEach setup
 
@@ -317,7 +314,7 @@ print(lines[0], "|", lines[2][:3], "|", lines[3], "|", drawn in raw, T["rule"] <
   End
 
   Describe 'asking through troupe dialogs'
-    It 'offers a new agent the start folder, claude or cursor, the five model choices and an empty prompt'
+    It 'offers a new agent the start folder, claude or grok, both agents model choices and an empty prompt'
       form() {
         # panel.HOME, not HOME=: a mise shim starting python3 under a fake
         # HOME warns on stderr where it cannot write its cache.
@@ -328,7 +325,7 @@ print(fields[0]["value"], fields[1]["options"], fields[2]["options"], fields[3][
       }
       When call form
       The output should equal "[('line', 'cwd'), ('choose', 'provider'), ('choose', 'model'), ('text', 'prompt')]
-~/p ['claude', 'cursor'] ['default', 'fable', 'opus', 'sonnet', 'haiku'] 6"
+~/p ['claude', 'grok'] ['default', 'fable', 'opus', 'sonnet', 'haiku', 'grok-4.7', 'claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-sol', 'gemini-4-neon'] 6"
     End
 
     It 'reads the form answer: ~ expanded, claude by default, default as no model, the prompt kept whole'
@@ -336,12 +333,25 @@ print(fields[0]["value"], fields[1]["options"], fields[2]["options"], fields[3][
         panel_py 'got, error = panel.parse_new_agent(json.dumps({"cwd": "~", "model": "default", "prompt": "a \"b\"\nc"}))
 print(got["cwd"] == os.path.abspath(os.environ["HOME"]), got["provider"], got["model"], repr(got["prompt"]), error)
 print(panel.new_agent_argv(got["prompt"], got["model"]))
-print(panel.parse_new_agent(json.dumps({"cwd": "~", "provider": "cursor"}))[0]["provider"])'
+print(panel.parse_new_agent(json.dumps({"cwd": "~", "provider": "grok"}))[0]["provider"])'
       }
       When call parsed
       The output should equal "True claude None 'a \"b\"\\nc' None
 ['claude', '--bg', '--', 'a \"b\"\\nc']
-cursor"
+grok"
+    End
+
+    # grok -m takes only Grok's full model names, and claude only its families.
+    It 'refuses a model the chosen agent does not have'
+      mismatched() {
+        panel_py 'print(panel.parse_new_agent(json.dumps({"cwd": "~", "provider": "grok", "model": "opus"}))[1])
+print(panel.parse_new_agent(json.dumps({"cwd": "~", "provider": "claude", "model": "grok-4.7"}))[1])
+print(panel.parse_new_agent(json.dumps({"cwd": "~", "provider": "grok", "model": "grok-4.7"}))[0]["model"])'
+      }
+      When call mismatched
+      The output should equal "grok has no opus model; pick default or one of grok-4.7, claude-opus-5-5, claude-sonnet-5-5, gpt-6.2-sol, gemini-4-neon
+claude has no grok-4.7 model; pick default or one of fable, opus, sonnet, haiku
+grok-4.7"
     End
 
     It 'refuses a folder that does not exist'
@@ -435,21 +445,19 @@ True session:me claude /w True ('--model', 'opus', '--', '-v broke')
 Rex could not open a tab"
     End
 
-    # The Workspace Trust question is a security gate: the panel never answers
-    # it for the person with --trust.
-    It 'starts a new Cursor agent with cursor-bg-session, in the folder and on the model asked for, never trusted'
+    # The folder trust question is a security gate: the panel never answers
+    # it for the person.
+    It 'starts a new Grok session with grok, in the folder and on the model asked for'
       tab() {
         panel_py 'calls = []
 panel.mux = lambda snippet, *args, **kw: calls.append((snippet, args)) or (0, "")
-print(panel.new_agent({"cwd": "/w", "provider": "cursor", "model": "sonnet", "prompt": "go"}, "session:me"))
+print(panel.new_agent({"cwd": "/w", "provider": "grok", "model": "grok-4.7", "prompt": "-v broke"}, "session:me"))
 snippet, args = calls[0]
-print(args[1], args[2], args[3] == panel.CURSOR_START, "cursor-bg-session \"$@\"" in args[3], args[4:])
-print("--trust" in " ".join(args) + panel.CURSOR_START)'
+print(args[1], args[2], args[3] == panel.GROK_START, "grok \"$@\"" in args[3], args[4:])'
       }
       When call tab
       The output should equal "None
-cursor /w True True ('--model', 'sonnet', '--', 'go')
-False"
+grok /w True True ('--model', 'grok-4.7', '--', '-v broke')"
     End
 
     It 'renames through a line float that holds the current name'
@@ -806,7 +814,7 @@ print([t for t in text if t])
 print(text[at].startswith("○ <claude> fix the build"), height)'
       }
       When call empty
-      The output should equal "['No agents running', 'Any claude you start in a tab shows up here.', 'N starts a background agent', 'RECENT', '○ <claude> fix the build 2h ▸', 'not running · /w']
+      The output should equal "['No agents running', 'Any claude or grok you start in a tab shows up here.', 'N starts a background agent', 'RECENT', '○ <claude> fix the build 2h ▸', 'not running · /w']
 True 2"
     End
 
@@ -1008,64 +1016,59 @@ start(); p.on_key("s"); print(picked, p.mode)'
     End
   End
 
-  # Cursor agents under `agent persist`, read from the captured fixtures
-  # (tests/fixtures/cursor-agents). `agent persist list` is answered by a fake
-  # panel.run, or by a stub behind CURSOR_BIN; the chats and transcripts are
-  # written under the fake HOME where Cursor keeps them.
-  Describe 'Cursor agents'
-    # A HOME of its own for each example: the chats one writes are not the next one's.
-    cursor_home() {
-      spec_sandbox cursor-home
+  # Grok sessions, read from files written where Grok keeps them under the fake
+  # HOME: active_sessions.json, and each session's meta.json, model and
+  # session.sqlite (a key-value table whose values include each message as JSON).
+  Describe 'Grok sessions'
+    # A HOME of its own for each example: the sessions one writes are not the next one's.
+    grok_home() {
+      spec_sandbox grok-home
       export HOME="$SANDBOX"
     }
-    BeforeEach cursor_home
+    BeforeEach grok_home
 
-    CURSOR_HARNESS='import hashlib, shutil, tempfile, threading, time
-FIX = os.environ["FIX"]
-WS = "/private/tmp/cursor-persist-probe"
-CHAT = "acf1eadc-8a64-4501-85a5-f4fcf14a0735"
-SESSION = "cursor-cursor-persist-probe-b79188b078-1-532758"
-read = lambda name: open(os.path.join(FIX, name)).read()
-def listing(name):
-    panel.run = lambda argv, **kw: (0, read(name)) if argv[1:] == ["persist", "list"] else (1, "")
-def transcript(cwd, chat, fixture):
-    path = panel.cursor_transcript(cwd, chat)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    shutil.copy(os.path.join(FIX, fixture), path)
-    return path
-def meta(cwd, chat, **kw):
-    d = os.path.join(panel.CURSOR_CHATS, hashlib.md5(os.path.realpath(cwd).encode()).hexdigest(), chat)
+    GROK_HARNESS='import sqlite3, tempfile, threading, time
+SID = lambda n: "%08d-0000-4000-8000-%012d" % (n, n)
+def session(sid, cwd, msgs=(), model="", headless=False, **meta):
+    d = os.path.join(panel.GROK_SESSIONS, sid)
     os.makedirs(d, exist_ok=True)
+    m = dict({"sessionId": sid, "createdAtMs": time.time() * 1000 - 120_000}, **meta)
+    if cwd:
+        m["workspacePaths"] = [cwd]
     with open(os.path.join(d, "meta.json"), "w") as f:
-        json.dump(dict(json.loads(read("chat-meta.json")), cwd=cwd, **kw), f)
+        json.dump(m, f)
+    if model:
+        with open(os.path.join(d, "grok-session-model"), "w") as f:
+            f.write(model + "\n")
+    if headless:
+        open(os.path.join(d, "grok-headless"), "w").close()
+    db = sqlite3.connect(os.path.join(d, "session.sqlite"))
+    db.execute("CREATE TABLE cursorDiskKV (key TEXT, value BLOB)")
+    for i, (role, text) in enumerate(msgs):
+        value = text if isinstance(text, bytes) else json.dumps(
+            {"role": role, "content": [{"type": "text", "text": text}]}).encode()
+        db.execute("INSERT INTO cursorDiskKV VALUES (?, ?)", (str(i), value))
+    db.commit()
+    db.close()
+ask = lambda text: ("user", "<timestamp>Thursday, Dec 3, 2026</timestamp>\n<user_query>\n" + text + "\n</user_query>")
+def active(*entries):
+    os.makedirs(panel.GROK_HOME, exist_ok=True)
+    with open(panel.GROK_ACTIVE, "w") as f:
+        json.dump([{"session_id": s, "pid": p, "cwd": c, "opened_at": "x"} for s, p, c in entries], f)
 panel.run_json = lambda argv, timeout=8: None
 '
 
-    # A Cursor agent's tab, drawn as `rex capture` showed a real one: the
-    # prompt (→), the footer naming the model, and the picker that `/model
-    # NAME` opens under the prompt while NAME is typed, when a model matches.
-    # Enter runs /rename and /model as Cursor does; log is what was sent.
-    CURSOR_TERM='MODELS = {"auto": "Auto", "composer-2.5": "Composer 2.5", "claude-opus-5-5": "Claude Opus 5.5"}
-class Term:
-    def __init__(self, draft="", on_rename=None):
-        self.draft, self.typed, self.on_rename = draft, "", on_rename
-        self.model, self.notes, self.log = "Claude Opus 5.5", [], []
-    def matches(self, line):
-        if self.draft or not line.startswith("/model "):
-            return []
-        return [v for k, v in MODELS.items() if line[7:] in k]
+    # A Grok session's tab, drawn as `rex capture` showed a real one: the
+    # conversation's own ❯ lines, then the prompt boxed in │ … │. Enter runs
+    # /rename and /model as Grok does, writing meta.json and grok-session-model;
+    # log is what was sent.
+    GROK_TERM='class Term:
+    def __init__(self, sid, draft=""):
+        self.sid, self.draft, self.typed, self.log = sid, draft, "", []
     def screen(self):
-        line = self.draft + self.typed
-        out = ["  Cursor Agent", "", "  → " + (line or "Plan, search, build anything"), "", ""]
-        rows = self.matches(line)
-        if rows:
-            head = f"Models matching \"{line[7:]}\"" if line[7:] else "Available models"
-            out += [f" {head:<64} Max mode: OFF", ""]
-            out += [(" →  " if i == 0 else "    ") + f"{r:<24} Fast (Tab to modify)" for i, r in enumerate(rows)]
-            out += ["", " Edit prompt to filter • Enter to select • Tab to edit"]
-        else:
-            out += [f"  {self.model:<62}Run Everything", "  /private/tmp/w", ""] + self.notes
-        return "\n".join(out)
+        rule = "─" * 44
+        return "\n".join(["     ❯ an earlier question", "     an answer", "  ╭" + rule + "╮",
+                          "  │ ❯ " + (self.draft + self.typed).ljust(42) + "│", "  ╰" + rule + "╯", "  Shift+Tab:mode"])
     def run(self, argv, **kw):
         if argv[:2] == ["rex", "capture"]:
             return 0, self.screen()
@@ -1080,326 +1083,158 @@ class Term:
                 self.enter()
         return 0, ""
     def enter(self):
-        line, rows, self.typed = self.draft + self.typed, self.matches(self.draft + self.typed), ""
-        if rows:
-            self.model = rows[0]
-        elif line.startswith("/rename "):
-            self.notes.append("  Renamed chat to " + line[8:])
-            if self.on_rename:
-                self.on_rename(line[8:])
+        line, self.typed = self.draft + self.typed, ""
+        d = os.path.join(panel.GROK_SESSIONS, self.sid)
+        if line.startswith("/rename "):
+            with open(os.path.join(d, "meta.json"), "w") as f:
+                json.dump(dict(panel.grok_meta(self.sid), title=line[8:]), f)
+        elif line.startswith("/model ") and line[7:] in panel.GROK_MODELS:
+            with open(os.path.join(d, "grok-session-model"), "w") as f:
+                f.write(line[7:])
 def bs(log):
     n = log.count("backspace")
     return [x for x in log if x != "backspace"] + [f"{n} backspaces"]
-ROW = {"key": CHAT, "id": CHAT, "chat": CHAT, "pid": 7, "kind": "interactive", "name": "old", "cwd": WS,
-       "group": "idle", "pane": {"block": "b1"}, "lost": False, "model": None, "provider": "cursor"}
+ROW = {"key": SID(1), "id": SID(1), "pid": 7, "kind": "interactive", "name": "old", "cwd": "/w",
+       "group": "idle", "pane": {"block": "b1"}, "lost": False, "model": None, "provider": "grok"}
 '
 
-    It 'reads what a Cursor prompt holds, and not the picker cursor row under it'
+    It 'reads what a Grok prompt holds, and not the conversation lines above it'
       prompts() {
-        panel_py "$CURSOR_HARNESS$CURSOR_TERM"'t = Term()
-print(repr(panel.cursor_prompt_text(t.screen())), panel.cursor_picker_open(t.screen()))
-t.typed = "/model composer"
-s = t.screen()
-print(repr(panel.cursor_prompt_text(s)), panel.cursor_picker_open(s), repr(panel.cursor_picker_pick(s, "composer")),
-      repr(panel.cursor_picker_pick(s, "auto")))
-t.typed = "/model a"
-print(repr(panel.cursor_picker_pick(t.screen(), "a")))
-t.typed = "/model nothing"
-s = t.screen()
-print(repr(panel.cursor_prompt_text(s)), panel.cursor_picker_open(s), repr(panel.cursor_picker_pick(s, "nothing")))
-print(panel.cursor_prompt_text("❯ a Claude prompt"))'
+        panel_py "$GROK_HARNESS$GROK_TERM"'t = Term(SID(1))
+print(repr(panel.grok_prompt_text(t.screen())))
+t.typed = "/model grok-4.7"
+print(repr(panel.grok_prompt_text(t.screen())))
+print(panel.grok_prompt_text("     ❯ an earlier question"), panel.grok_prompt_text("❯ a Claude prompt"))'
       }
       When call prompts
-      The output should equal "'Plan, search, build anything' False
-'/model composer' True 'Composer 2.5' ''
-'Auto'
-'/model nothing' False ''
-None"
+      The output should equal "''
+'/model grok-4.7'
+None None"
     End
 
-    It 'renames a Cursor agent in its tab with /rename, checked against the chat meta.json title'
-      renamed() {
-        panel_py "$CURSOR_HARNESS$CURSOR_TERM"'meta(WS, CHAT)
-t = Term(on_rename=lambda name: meta(WS, CHAT, title=name)); panel.run = t.run
-print(panel.rename_agent(ROW, "panel rename"), panel.cursor_meta(WS, CHAT)["title"], t.log)
-t = Term(); panel.run = t.run
-print(panel.rename_agent(dict(ROW, chat=None), "no chat yet"), t.log)
-t = Term(draft="half a thought"); panel.run = t.run
-said = panel.rename_agent(ROW, "x")
-print(repr(t.draft + t.typed), bs(t.log), said == panel.DRAFT)
-print("no tab:", panel.rename_agent(dict(ROW, pane=None, kind="background", pid=None), "x"))
-print("blocked:", panel.rename_agent(dict(ROW, group="blocked"), "x"))'
-      }
-      When call renamed
-      The output should equal "Renamed to panel rename panel rename ['send /rename panel rename', 'enter']
-Renamed to no chat yet ['send /rename no chat yet', 'enter']
-'half a thought' ['send /rename x', '9 backspaces'] True
-no tab: It has no tab; open it with Enter first
-blocked: It is waiting on a prompt; answer that first, then rename"
-    End
-
-    It 'switches a Cursor model with /model NAME, pressing Enter only once the picker shows a match'
-      switched() {
-        panel_py "$CURSOR_HARNESS$CURSOR_TERM"'t = Term(); panel.run = t.run
-print(panel.set_cursor_model(ROW, "composer-2.5"), "|", t.model, t.log)
-t = Term(); panel.run = t.run
-print(panel.set_cursor_model(ROW, "gemini-4-neon"), "|", t.model, repr(t.typed), bs(t.log))
-t = Term(draft="half"); panel.run = t.run
-said = panel.set_cursor_model(ROW, "auto")
-print(said == panel.DRAFT, "|", t.model, repr(t.draft + t.typed), bs(t.log))
-t = Term(); t.typed = "/model "; panel.run = t.run
-print(panel.set_cursor_model(ROW, "auto"), "|", t.log)
-print("no tab:", panel.set_cursor_model(dict(ROW, pane=None, kind="background", pid=None), "auto"))'
-      }
-      When call switched
-      The output should equal "Now on Composer 2.5; Cursor keeps it as the default for new agents too | Composer 2.5 ['send /model composer-2.5', 'enter']
-Cursor has no gemini-4-neon model to pick | Claude Opus 5.5 '' ['send /model gemini-4-neon', '20 backspaces']
-True | Claude Opus 5.5 'half' ['send /model auto', '11 backspaces']
-Its model picker is already open; finish there first | []
-no tab: It has no tab; open it with Enter first"
-    End
-
-    It 'offers Cursor models in the chooser, each with its number and tier colour'
-      chooser() { panel_py 'print(" ".join(f"{style}={text.strip()}" for style, text in panel.model_chooser(2, panel.CURSOR_MODELS) if text.strip() and not style.startswith("cap-")))'; }
-      When call chooser
-      The output should equal "link=Model: tier-other=1 auto tier-other=2 composer-2.5 pill-high=3 claude-opus-5-5 tier-other=4 gpt-6.2-sol tier-other=5 gemini-4-neon"
-    End
-
-    It 'reads agent persist list: none, ready, working, and held at the Workspace Trust question'
-      listed() {
-        panel_py "$CURSOR_HARNESS"'print(panel.parse_persist_list(read("persist-list-empty.txt")))
-for name in ("persist-list-ready.txt", "persist-list-working.txt", "persist-list-trust-blocked.txt"):
-    s = panel.parse_persist_list(read(name))[0]
-    print(s["session"][-6:], repr(s["chat"][:8]), s["workspace"], s["status"], panel.cursor_group(s["task"], None, not s["chat"]))
-s = panel.parse_persist_list(read("persist-list-ready.txt"))[0]
-print(panel.cursor_group(s["task"], {"state": "blocked", "kind": "permission"}), panel.cursor_group(s["task"], {"state": "blocked"}))'
-      }
-      When call listed
-      The output should equal "[]
-532758 'acf1eadc' /private/tmp/cursor-persist-probe Detached (running in background) ('idle', None)
-532758 'acf1eadc' /private/tmp/cursor-persist-probe Detached (running in background) ('working', None)
-18a12d '' /private/tmp/cursor-persist-probe Detached (running in background) ('blocked', 'Workspace trust')
-('blocked', 'Your permission') ('idle', None)"
-    End
-
-    It 'reads a transcript under the folder slug: what was typed, unwrapped, and the last reply'
+    It 'reads the messages of a session: what was typed, unwrapped, and the last reply'
       facts() {
-        panel_py "$CURSOR_HARNESS"'print(panel.cursor_slug(WS), panel.cursor_slug("/Users/u/.config/rex"), panel.cursor_slug("/w/robot.car_x"))
-path = transcript(WS, CHAT, "transcript-success.jsonl")
-print(path == os.path.join(os.environ["HOME"], ".cursor", "projects", "private-tmp-cursor-persist-probe",
-                           "agent-transcripts", CHAT, CHAT + ".jsonl"))
-print(panel.cursor_entry(path, {}))
-with open(path, "a") as f:
-    f.write(json.dumps({"role": "assistant", "message": {"content": [{"type": "tool_use", "name": "Shell"}]}}) + "\n")
-print(panel.cursor_entry(path, {})["said"])
-print(panel.cursor_entry(transcript("/w/a", CHAT, "transcript-aborted.jsonl"), {}))'
+        panel_py "$GROK_HARNESS"'session(SID(1), "/w", [("system", "rules"), ("user", "<user_info>context Grok adds</user_info>"),
+    ask("first task"), ("assistant", "on it"), ("tool", "ran"), ("user", b"{\"role\": broken"),
+    ask("  second\n task "), ("assistant", ""), ("assistant", "done  here")])
+cache = {}
+print(panel.grok_entry(SID(1), cache))
+print(len(cache), panel.grok_entry(SID(1), cache) is list(cache.values())[0])
+print(panel.grok_entry(SID(9), cache))'
       }
       When call facts
-      The output should equal "private-tmp-cursor-persist-probe Users-u-config-rex w-robot-car-x
-True
-{'first': 'Reply with the single word OK and nothing else.', 'asked': 'Reply with the single word OK and nothing else.', 'said': 'OK'}
-OK
+      The output should equal "{'first': 'first task', 'asked': 'second task', 'said': 'done here'}
+1 True
 {'first': '', 'asked': '', 'said': ''}"
     End
 
-    It 'takes the Cursor CLI by its name or its versions folder, and finds the pane attached to a session'
-      found() {
-        panel_py 'print([panel.is_cursor(w) for w in ("agent", "/u/.local/bin/cursor-agent",
-       "/u/.local/share/cursor-agent/versions/v/node", "node", "claude")])
-panes = [{"block": "b1", "tree": [(1, "/u/node /u/.local/share/cursor-agent/versions/v/index.js persist attach s1")]},
-         {"block": "b2", "tree": [(2, "/x/other persist attach s2")]},
-         {"block": "b3", "tree": [(3, "zsh cursor-bg-session --attach s3"), (4, "agent persist attach '"'"'s3'"'"'")]}]
-print([(panel.find_cursor_pane(s, panes) or {}).get("block") for s in ("s1", "s2", "s3", "s4")])'
+    It 'files a session by its pane status: NEEDS YOU when blocked, saying for what'
+      grouped() {
+        panel_py 'for status in ({"state": "blocked", "kind": "permission"}, {"state": "blocked", "kind": "question"},
+               {"state": "blocked"}, {"state": "working", "msg": "x"}, {"state": "done"}, {"state": "idle"}, None):
+    print(panel.grok_group(status))'
       }
-      When call found
-      The output should equal "[True, True, True, False, False]
-['b1', None, 'b3', None]"
+      When call grouped
+      The output should equal "('blocked', 'Your permission')
+('blocked', 'An answer from you')
+('blocked', 'Your reply')
+('working', None)
+('idle', None)
+('idle', None)
+('idle', None)"
     End
 
-    It 'lists a running session with its pane, its chat title or first prompt, and no model'
-      rows() {
-        panel_py "$CURSOR_HARNESS"'listing("persist-list-ready.txt")
-transcript(WS, CHAT, "transcript-success.jsonl")
-attach = "/u/.local/bin/agent --use-system-ca /u/.local/share/cursor-agent/versions/v/index.js persist attach " + SESSION
-panes = [{"block": "b1", "window": "w1", "session": "S", "session_label": "main", "tab": 2, "pid": 5,
-          "tree": [(5, "zsh /u/.local/libexec/cursor-bg-session --attach " + SESSION), (6, attach)]}]
-live, recent = panel.cursor_rows("S", "w0", "/w/none", {}, panes)
-r = live[0]
-print(r["provider"], r["group"], r["kind"], r["key"] == r["id"] == SESSION, r["chat"] == CHAT, r["model"],
-      r["where"], r["pane"]["block"], r["sub"], recent)
-print(r["name"])
-print(r["facts"])
-meta(WS, CHAT, title="Probe chat")
-print(panel.cursor_rows("S", "w0", "/w/none", {}, panes)[0][0]["name"])'
-      }
-      When call rows
-      The output should equal "cursor idle background True True None tab 2 b1 idle · /private/tmp/cursor-persist-probe []
-Reply with the single word OK and nothing else.
-[('asked', 'Reply with the single word OK and nothing else.'), ('said', 'OK'), ('title', 'Cursor Agent - ✅ Ready'), ('kind', 'Cursor persistent session'), ('folder', '/private/tmp/cursor-persist-probe')]
-Probe chat"
+    It 'takes the Grok CLI by its name or the agent-host binary it runs as'
+      When call panel_py 'print([panel.is_grok(w) for w in ("grok", "/Users/u/.local/bin/grok", "/x/agent-host-2.0.9-macos-aarch64", "agent", "groks")])'
+      The output should equal "[True, True, True, False, False]"
     End
 
-    # An interactive agent (`agent` in a pane, not `persist`) names no chat on
-    # its command line: the chat is the one whose store.db it holds open.
-    It 'finds the chat an interactive agent has open, passing over subagent chats'
-      chat() {
-        panel_py "$CURSOR_HARNESS"'d = os.path.join(panel.CURSOR_CHATS, hashlib.md5(WS.encode()).hexdigest())
-db = lambda c: "n" + os.path.join(d, c, "store.db")
-meta(WS, CHAT, updatedAtMs=2)
-meta(WS, "c-older", updatedAtMs=1)
-meta(WS, "c-sub", updatedAtMs=9, isSubagent=True)
-ran = []
-out = "\n".join(["p75813", "fcwd", "n/Users/u/x", db("cb4c350c-0000-4000-8000-000000000000"), db(CHAT) + "-wal",
-                 db("c-sub"), db("c-older"), db(CHAT)])
-panel.run = lambda argv, **kw: ran.append(argv) or (0, out)
-c, m = panel.open_chat(75813)
-print(c == CHAT, m["updatedAtMs"], ran)
-panel.run = lambda argv, **kw: (1, "")
-print(panel.open_chat(1))'
+    It 'lists a running session with its pane, its title or first prompt, its model, and what it is doing'
+      running() {
+        panel_py "$GROK_HARNESS"'session(SID(1), "/w/a", [ask("fix the build"), ("assistant", "fixed")], model="grok-4.7", title="Build fix")
+session(SID(2), "/w/a", [ask("look at the logs")], model="claude-opus-5-5")
+session(SID(3), "/w/a")
+session(SID(4), "/w/a", [ask("scripted")], headless=True)
+session(SID(5), "/w/a", [ask("its pid is not grok")])
+active((SID(1), 101, "/w/a"), (SID(2), 102, "/w/a"), (SID(3), 103, "/w/a"), (SID(4), 104, "/w/a"),
+       (SID(5), 105, "/w/a"), (SID(6), 106, "/w/a"))
+panel.process_table = lambda: {101: (1, "grok"), 102: (1, "/x/agent-host-2.0.9 --resume y"), 103: (1, "grok"),
+                               104: (1, "grok -p scripted"), 105: (1, "vim")}
+panes = [{"block": "b1", "window": "w1", "session": "S", "session_label": "Main", "tab": 2, "pid": 90,
+          "tree": [(90, "zsh"), (101, "grok")]}]
+statuses = {"b1": {"state": "working", "msg": "Waiting for response…"}}
+panel.pane_status = lambda pane: statuses.get((pane or {}).get("block"))
+live, recent = panel.grok_rows("S", "w0", "/w/a", {}, panes)
+for r in live:
+    print(r["name"], r["group"], r["kind"], r["pid"], r["model"], r["where"], r["provider"], r["age"], r["sub"])
+print(live[0]["facts"])
+print(live[0]["key"] == live[0]["id"] == SID(1), live[1]["pane"], [r["name"] for r in recent])'
       }
-      When call chat
-      The output should equal "True 2 [['lsof', '-Fn', '-p', '75813']]
-(None, {})"
+      When call running
+      The output should equal "Build fix working interactive 101 ('other', 'grok-4.7') tab 2 grok 2m Waiting for response… · /w/a
+look at the logs idle interactive 102 ('high', 'opus 5.5') no tab grok 2m idle · /w/a
+00000003 idle interactive 103 None no tab grok 2m idle · /w/a
+[('now', 'Waiting for response…'), ('asked', 'fix the build'), ('said', 'fixed'), ('model', 'grok-4.7'), ('kind', 'Grok session in a terminal (pid 101)'), ('folder', '/w/a')]
+True None ['its pid is not grok']"
     End
 
-    It 'lists an interactive agent in a pane as running, grouped by its title, and not under RECENT'
-      live() {
-        panel_py "$CURSOR_HARNESS"'listing("persist-list-empty.txt")
-start = "/w/live"
-now = time.time() * 1000
-meta(start, CHAT, updatedAtMs=now - 5_000, title="Live chat")
-meta(start, "%08d-0000-4000-8000-%012d" % (2, 2), updatedAtMs=now - 60_000, title="Old chat")
-transcript(start, CHAT, "transcript-success.jsonl")
-d = os.path.join(panel.CURSOR_CHATS, hashlib.md5(start.encode()).hexdigest())
-node = "/u/.local/bin/agent --disable-sigusr1 --use-system-ca /u/.local/share/cursor-agent/versions/v/index.js"
-panes = [{"block": "b1", "window": "w1", "session": "S", "session_label": "main", "tab": 3, "pid": 75813, "cwd": start,
-          "tree": [(75813, node), (75900, node + " worker-server"), (75950, "/u/.local/bin/zsh -c snap")]},
-         {"block": "b2", "window": "w2", "session": "S", "session_label": "main", "tab": 4, "pid": 7,
-          "tree": [(7, "agent persist attach s1")]}]
-title = {"title": "Cursor Agent - ⏳ Working .··"}
-status = {}
-panel.run_json = lambda argv, timeout=8: title if argv[-1] == "title" else status
-panel.run = lambda argv, **kw: ((0, "n" + os.path.join(d, CHAT, "store.db")) if argv[0] == "lsof"
-                                else (0, "") if argv[1:] == ["persist", "list"] else (1, ""))
-live, recent = panel.cursor_rows("S", "w0", start, {}, panes)
-r = live[0]
-print(len(live), r["provider"], r["kind"], r["group"], r["pid"], r["pane"]["block"], r["where"], r["id"] == r["key"] == r["chat"] == CHAT,
-      r["cwd"], r["name"], r["facts"][-2])
-print([x["name"] for x in recent])
-print(panel.open_refusal(r))
-title = {"title": "Cursor Agent - ✅ Ready"}
-print(panel.cursor_rows("S", "w0", start, {}, panes)[0][0]["group"])
-status = {"records": [{"state": "blocked", "kind": "permission"}]}
-print(panel.cursor_rows("S", "w0", start, {}, panes)[0][0]["facts"][0])'
-      }
-      When call live
-      The output should equal "1 cursor interactive working 75813 b1 tab 3 True /w/live Live chat ('kind', 'Cursor agent in a terminal (pid 75813)')
-['Old chat']
-None
-idle
-('needs', 'Your permission', 'warn')"
-    End
-
-    It 'stops an interactive agent with SIGTERM to its pid, not agent persist stop'
-      termed() {
-        panel_py 'import subprocess
-ran = []
-panel.run = lambda argv, **kw: ran.append(argv) or (0, "")
-child = subprocess.Popen(["sleep", "30"])
-print(panel.kill_agent({"provider": "cursor", "kind": "interactive", "id": "c1", "pid": child.pid}))
-print(child.wait(5), ran)'
-      }
-      When call termed
-      The output should equal "Stopped; its chat is kept
--15 []"
-    End
-
-    It 'files a session held at the Workspace Trust question under NEEDS YOU, saying so'
+    It 'files a session waiting on a prompt under NEEDS YOU, saying so'
       blocked() {
-        panel_py "$CURSOR_HARNESS"'listing("persist-list-trust-blocked.txt")
-r = panel.cursor_rows("", "", "/w/none", {}, [])[0][0]
-print(r["group"], r["name"][-6:], r["where"], r["sub"], r["facts"][0])'
+        panel_py "$GROK_HARNESS"'session(SID(1), "/w")
+panel.pane_status = lambda pane: {"state": "blocked", "kind": "permission", "msg": "Trust this folder?"}
+row = panel.grok_row(SID(1), "/w", 7, {"block": "b1", "window": "w1", "session": "S", "tab": 1}, {}, "S", "w1")
+print(row["group"], row["facts"][0], row["sub"], row["where"])'
       }
       When call blocked
-      The output should equal "blocked 18a12d no tab waiting for you · /private/tmp/cursor-persist-probe ('needs', 'Workspace trust', 'warn')"
+      The output should equal "blocked ('needs', 'Your permission', 'warn') waiting for you · /w this tab"
     End
 
-    It 'asks the CLI behind CURSOR_BIN, and has no Cursor rows when it is missing or fails'
-      seam() {
-        panel_py 'print(panel.cursor_rows("", "", "/w/none", {}, []))'
-        spec_sandbox
-        spec_stub "$SANDBOX" agent 'cat "$FIX/persist-list-ready.txt"'
-        CURSOR_BIN="$SANDBOX/agent" panel_py 'print([r["key"] for r in panel.cursor_rows("", "", "/w/none", {}, [])[0]])'
-        spec_stub_calls "$SANDBOX" agent
-        spec_stub "$SANDBOX" agent 'echo "1 persistent session:"' 'exit 1'
-        CURSOR_BIN="$SANDBOX/agent" panel_py 'print(panel.cursor_rows("", "", "/w/none", {}, []))'
+    It 'has no Grok rows when Grok has never run, or its list is unreadable'
+      none() {
+        panel_py "$GROK_HARNESS"'print(panel.grok_rows("S", "w", "/w", {}, []))
+os.makedirs(panel.GROK_HOME)
+open(panel.GROK_ACTIVE, "w").write("{not json")
+print(panel.grok_rows("S", "w", "/w", {}, []))'
       }
-      When call seam
+      When call none
       The output should equal "([], [])
-['cursor-cursor-persist-probe-b79188b078-1-532758']
-persist list
 ([], [])"
     End
 
-    # `agent` is the same CLI under its short name, and `cursor` is the GUI
-    # app's launcher: with no CURSOR_BIN, only `cursor-agent` may run. The
-    # example stops before running anything unless PATH finds its stub first.
-    It 'runs cursor-agent when CURSOR_BIN is unset, never agent or the cursor GUI launcher'
-      defaults() {
-        spec_sandbox
-        spec_stub "$SANDBOX" cursor-agent 'cat "$FIX/persist-list-ready.txt"'
-        spec_stub "$SANDBOX" agent
-        spec_stub "$SANDBOX" cursor
-        spec_path_prepend "$SANDBOX"
-        export SANDBOX
-        unset CURSOR_BIN
-        panel_py 'import shutil
-assert shutil.which("cursor-agent") == os.path.join(os.environ["SANDBOX"], "cursor-agent"), "not the stub"
-print(panel.CURSOR_BIN, len(panel.cursor_rows("", "", "/w/none", {}, [])[0]),
-      panel.kill_agent({"provider": "cursor", "kind": "background", "id": "s1", "pid": None}))'
-        spec_stub_calls "$SANDBOX" cursor-agent
-        spec_stub_calls "$SANDBOX" agent
-        spec_stub_calls "$SANDBOX" cursor
-      }
-      When call defaults
-      The output should equal "cursor-agent 1 Stopped; its chat is kept
-persist list
-persist stop s1"
-    End
-
-    # A chat is filed under the md5 of its REAL folder: /tmp/x is under the
-    # md5 of /private/tmp/x. The temp folder here is reached through a symlink.
-    It 'lists the start folder chats that are not running, newest first, titled by meta or first prompt'
+    It 'lists the start folder sessions that are not running, newest first, titled by meta or first prompt'
       recents() {
-        panel_py "$CURSOR_HARNESS"'start = os.path.join(tempfile.mkdtemp(), "ws")
+        panel_py "$GROK_HARNESS"'start = os.path.join(tempfile.mkdtemp(), "ws")
 os.makedirs(start)
 os.symlink(start, start + "-link")
 real = os.path.realpath(start)
 now = time.time() * 1000
-chat = lambda n: "%08d-0000-4000-8000-%012d" % (n, n)
-meta(real, chat(1), updatedAtMs=now - 60_000, title="Titled chat")
-meta(real, chat(2), updatedAtMs=now - 120_000)
-transcript(real, chat(2), "transcript-success.jsonl")
-meta(real, chat(3), updatedAtMs=now - 10_000, hasConversation=False)
-meta(real, chat(4), updatedAtMs=now - 10_000, isSubagent=True)
-meta(real, chat(5), updatedAtMs=now - 10_000, title="Running now")
-meta(real, chat(6), updatedAtMs=now - 900_000)
-rows = panel.cursor_recent(start + "-link", {chat(5)}, {})
+session(SID(1), real, [ask("asked first"), ("assistant", "OK")], model="grok-4.7", title="Titled", updatedAtMs=now - 60_000)
+session(SID(2), real, [ask("untitled one")], updatedAtMs=now - 120_000)
+session(SID(3), real, [], updatedAtMs=now - 10_000)
+session(SID(4), None, [ask("a subagent")], updatedAtMs=now - 10_000)
+session(SID(5), real, [ask("running now")], updatedAtMs=now - 10_000)
+session(SID(6), real, [ask("archived")], updatedAtMs=now - 10_000, isArchived=True)
+session(SID(7), real, [ask("scripted")], updatedAtMs=now - 10_000, headless=True)
+session(SID(8), "/elsewhere", [ask("another folder")], updatedAtMs=now - 10_000)
+session(SID(9), real, [ask("never updated")], createdAtMs=now - 900_000)
+rows = panel.grok_recent(start + "-link", {SID(5)}, {})
 print([r["name"] for r in rows])
 r = rows[0]
-print(r["provider"], r["group"], r["kind"], r["key"] == r["id"] == chat(1), r["cwd"] == real, r["age"], r["model"],
+print(r["provider"], r["group"], r["kind"], r["key"] == r["id"] == SID(1), r["cwd"] == real, r["age"], r["model"],
       r["pane"], r["lost"], r["sub"] == "not running · " + real, r["at"] == now - 60_000)
-print(rows[1]["facts"][0], rows[1]["facts"][2])'
+print(r["facts"][:2], r["facts"][3])
+print(len(panel.grok_recent(start, set(), {}, limit=2)))'
       }
       When call recents
-      The output should equal "['Titled chat', 'Reply with the single word OK and nothing else.', '00000006']
-cursor recent recent True True 60s None None False True True
-('said', 'OK') ('kind', 'Cursor chat, not running; Enter reopens it in a new tab')"
+      The output should equal "['Titled', 'untitled one', 'never updated']
+grok recent recent True True 60s ('other', 'grok-4.7') None False True True
+[('said', 'OK'), ('model', 'grok-4.7')] ('kind', 'Grok session, not running; Enter reopens it in a new tab')
+2"
     End
 
-    It 'interleaves Claude and Cursor RECENT rows by recency, five in all, after the running ones'
+    It 'interleaves Claude and Grok RECENT rows by recency, five in all, after the running ones'
       merged() {
-        panel_py "$CURSOR_HARNESS"'start = "/w/mixed"
+        panel_py "$GROK_HARNESS"'start = "/w/mixed"
 now = time.time()
 d = os.path.join(panel.CLAUDE, "projects", panel.project_slug(start))
 os.makedirs(d)
@@ -1408,18 +1243,20 @@ for n, ago in ((1, 30), (2, 90), (3, 150), (4, 300), (5, 400)):
     with open(path, "w") as f:
         f.write(json.dumps({"type": "user", "message": {"content": f"task {n}"}}) + "\n")
     os.utime(path, (now - ago, now - ago))
-meta(start, CHAT, updatedAtMs=(now - 60) * 1000, title="Cursor one")
-meta(start, "c2", updatedAtMs=(now - 120) * 1000, title="Cursor two")
-listing("persist-list-working.txt")
+session(SID(11), start, [ask("x")], title="Grok one", updatedAtMs=(now - 60) * 1000)
+session(SID(12), start, [ask("x")], title="Grok two", updatedAtMs=(now - 120) * 1000)
+session(SID(13), start, [ask("x")], title="Grok live")
+active((SID(13), 4242, start))
+panel.process_table = lambda: {4242: (1, "grok")}
 panel.run_json = lambda argv, timeout=8: [] if argv[:2] == ["claude", "agents"] else None
 print([(r["provider"], r["group"], r["name"]) for r in panel.collect("", "", start, {})])'
       }
       When call merged
-      The output should equal "[('cursor', 'working', 'cursor-cursor-persist-probe-b79188b078-1-532758'), ('claude', 'recent', 'task 1'), ('claude', 'recent', 'task 2'), ('cursor', 'recent', 'Cursor two'), ('claude', 'recent', 'task 3'), ('claude', 'recent', 'task 4')]"
+      The output should equal "[('grok', 'idle', 'Grok live'), ('claude', 'recent', 'task 1'), ('grok', 'recent', 'Grok one'), ('claude', 'recent', 'task 2'), ('grok', 'recent', 'Grok two'), ('claude', 'recent', 'task 3')]"
     End
 
-    # The glyphs are the patched font's fa-claude (U+10E861) and usr-cursor-ai
-    # (U+10FB00), the ones ai-commit's harness picker shows; named here for reading.
+    # The glyphs are the patched font's fa-claude (U+10E861) and fa-robot
+    # (U+F544): the font has no Grok logo. Named here for reading.
     It 'starts each row title with its provider glyph and one space'
       tagged() {
         panel_py 'import re
@@ -1428,87 +1265,137 @@ p.loaded, p.expanded, p.selected_key = True, set(), "s1"
 row = lambda key, provider, name: {"key": key, "id": key, "pid": None, "kind": "background", "name": name,
     "group": "idle", "pane": None, "where": "no tab", "where_kind": "none", "age": "1m", "model": None,
     "sub": "idle · /w", "facts": [], "lost": False, "provider": provider}
-p.agents = [row("s1", "cursor", "probe chat"), row("s2", "claude", "fix the build")]
-named = lambda t: t.replace("\U0010E861", "<claude>").replace("\U0010FB00", "<cursor>")
+p.agents = [row("s1", "grok", "probe session"), row("s2", "claude", "fix the build")]
+named = lambda t: t.replace("\U0010E861", "<claude>").replace("\uF544", "<grok>")
 print({k: [hex(ord(c)) for c in v] for k, v in panel.PROVIDER_TAG.items()})
 for width in (70, 40):
     lines = p.body_lines(width)[0]
     print([named(t) for t in (" ".join(re.sub(r"\x1b\[[0-9;]*m", "", line).split()) for line in lines) if "<" in named(t)])'
       }
       When call tagged
-      The output should equal "{'claude': ['0x10e861', '0x20'], 'cursor': ['0x10fb00', '0x20']}
-['○ <cursor> probe chat no tab 1m ▸', '○ <claude> fix the build no tab 1m ▸']
-['○ <cursor> probe chat ▸', '○ <claude> fix the build ▸']"
+      The output should equal "{'claude': ['0x10e861', '0x20'], 'grok': ['0xf544', '0x20']}
+['○ <grok> probe session no tab 1m ▸', '○ <claude> fix the build no tab 1m ▸']
+['○ <grok> probe session ▸', '○ <claude> fix the build ▸']"
     End
 
-    It 'opens a running session in its pane or attached in a new tab, and a chat resumed in a new tab'
+    It 'focuses a running session in its pane, refuses one outside Rex, and resumes a recent one in a new tab'
       opened() {
-        panel_py "$CURSOR_HARNESS"'calls, ran = [], []
+        panel_py "$GROK_HARNESS"'calls, ran = [], []
 panel.mux = lambda snippet, *args, **kw: calls.append(args) or (0, "")
 panel.run = lambda argv, **kw: ran.append(argv[:2]) or (0, "")
-running = {"key": SESSION, "id": SESSION, "pid": None, "kind": "background", "name": "probe", "cwd": WS,
-           "pane": None, "lost": False, "provider": "cursor"}
-recent = dict(running, key=CHAT, id=CHAT, kind="recent")
-print(panel.open_refusal(running), panel.open_agent(running, "S1"), panel.open_refusal(recent), panel.open_agent(recent, "S1"))
-print(calls[0][3] == panel.CURSOR_ATTACH, calls[0][4] == SESSION, calls[0][2] == WS,
-      calls[1][3] == panel.CURSOR_RESUME, calls[1][4] == CHAT)
+running = {"key": SID(1), "id": SID(1), "pid": 7, "kind": "interactive", "name": "probe", "cwd": "/w",
+           "pane": None, "lost": False, "provider": "grok"}
+recent = dict(running, key=SID(2), id=SID(2), pid=None, kind="recent")
+print(panel.open_refusal(running))
+print(panel.open_refusal(recent), panel.open_agent(recent, "S1"), calls[0][3] == panel.GROK_RESUME,
+      calls[0][4] == SID(2), calls[0][2] == "/w")
 print(panel.open_agent(dict(running, pane={"session": "S", "block": "b1", "window": "w1"}), "S1"), ran, len(calls))
 seen = []
 panel.subprocess.Popen = lambda argv, **kw: seen.append(json.loads(argv[3]))
 panel.open_detached(recent, "S1")
-print(seen[0]["provider"], seen[0]["kind"], seen[0]["key"] == CHAT)'
+print(seen[0]["provider"], seen[0]["kind"], seen[0]["key"] == SID(2))'
       }
       When call opened
-      The output should equal "None None None None
-True True True True True
-None [['rex', 'focus']] 3
-cursor recent True"
+      The output should equal "That session runs outside Rex, so there is no tab to focus
+None None True True True
+None [['rex', 'focus']] 2
+grok recent True"
     End
 
-    It 'attaches through cursor-bg-session --attach, holding the tab when it ends at once'
+    It 'resumes and starts through grok, holding the tab when it ends at once'
       held() {
-        mkdir -p "$HOME/.local/libexec"
-        printf '%s\n' '#!/bin/sh' 'echo "Could not attach $1 $2"' >"$HOME/.local/libexec/cursor-bg-session"
-        chmod +x "$HOME/.local/libexec/cursor-bg-session"
+        spec_sandbox
+        spec_stub "$SANDBOX" grok 'echo "grok refused: $*"' 'exit 1'
+        spec_path_prepend "$SANDBOX"
         panel_py 'import subprocess
-for script in (panel.CURSOR_ATTACH, panel.CURSOR_RESUME):
-    print(subprocess.run(["sh", "-c", script, "sh", "x1"], input="\n", capture_output=True, text=True).stdout)'
+for script, args in ((panel.GROK_RESUME, ["x1"]), (panel.GROK_START, ["--model", "grok-4.7", "--", "-v go"])):
+    print(subprocess.run(["sh", "-c", script, "sh", *args], input="\n", capture_output=True, text=True).stdout)'
+        spec_stub_calls "$SANDBOX" grok
       }
       When call held
-      The output should equal "Could not attach --attach x1
+      The output should equal "grok refused: --resume x1
 
-cursor-bg-session --attach x1 ended at once. Press Enter to close this tab. 
-Could not attach --resume x1
+grok --resume x1 ended at once. Press Enter to close this tab. 
+grok refused: --model grok-4.7 -- -v go
 
-cursor-bg-session --resume x1 ended at once. Press Enter to close this tab. "
+grok ended at once. Press Enter to close this tab. 
+--resume x1
+--model grok-4.7 -- -v go"
     End
 
-    It 'renames a running session and changes its model among Cursor models, stops it after a confirm, and never removes a chat'
+    It 'renames a session in its tab with /rename, checked against the meta.json title'
+      renamed() {
+        panel_py "$GROK_HARNESS$GROK_TERM"'session(SID(1), "/w", title="old")
+t = Term(SID(1)); panel.run = t.run
+print(panel.rename_agent(ROW, "panel rename"), panel.grok_meta(SID(1))["title"], t.log)
+t = Term(SID(1), draft="half a thought"); panel.run = t.run
+said = panel.rename_agent(ROW, "x")
+print(repr(t.draft + t.typed), bs(t.log), said == panel.DRAFT, panel.grok_meta(SID(1))["title"])
+print("no tab:", panel.rename_agent(dict(ROW, pane=None), "x"))
+print("blocked:", panel.rename_agent(dict(ROW, group="blocked"), "x"))'
+      }
+      When call renamed
+      The output should equal "Renamed to panel rename panel rename ['send /rename panel rename', 'enter']
+'half a thought' ['send /rename x', '9 backspaces'] True panel rename
+no tab: It runs outside Rex, so it cannot be reached from here
+blocked: It is waiting on a prompt; answer that first, then rename"
+    End
+
+    It 'switches a model with /model NAME, checked against grok-session-model'
+      switched() {
+        panel_py "$GROK_HARNESS$GROK_TERM"'session(SID(1), "/w", model="claude-opus-5-5")
+t = Term(SID(1)); panel.run = t.run
+print(panel.set_grok_model(ROW, "grok-4.7"), "|", panel.grok_model(SID(1)), t.log)
+t = Term(SID(1), draft="half"); panel.run = t.run
+said = panel.set_grok_model(ROW, "gpt-6.2-sol")
+print(said == panel.DRAFT, "|", panel.grok_model(SID(1)), repr(t.draft + t.typed), bs(t.log))
+panel.grok_confirm = lambda check, seconds: check()
+t = Term(SID(1)); panel.run = t.run
+print(panel.set_grok_model(ROW, "no-such-model"), "|", panel.grok_model(SID(1)))
+print("no tab:", panel.set_grok_model(dict(ROW, pane=None), "grok-4.7"))
+print("blocked:", panel.set_grok_model(dict(ROW, group="blocked"), "grok-4.7"))'
+      }
+      When call switched
+      The output should equal "Now on grok-4.7; Grok keeps it as the default for new sessions too | grok-4.7 ['send /model grok-4.7', 'enter']
+True | grok-4.7 'half' ['send /model gpt-6.2-sol', '18 backspaces']
+Asked for no-such-model, but the session did not confirm it; look at the session | grok-4.7
+no tab: It runs outside Rex, so it cannot be reached from here
+blocked: It is waiting on a prompt; answer that first, then change the model"
+    End
+
+    It 'offers Grok models in the chooser, each with its number and tier colour'
+      chooser() { panel_py 'print(" ".join(f"{style}={text.strip()}" for style, text in panel.model_chooser(1, panel.GROK_MODELS) if text.strip() and not style.startswith("cap-")))'; }
+      When call chooser
+      The output should equal "link=Model: tier-other=1 grok-4.7 pill-high=2 claude-opus-5-5 tier-mid=3 claude-sonnet-5-5 tier-other=4 gpt-6.2-sol tier-other=5 gemini-4-neon"
+    End
+
+    It 'renames a running session and changes its model among Grok models, stops it after a confirm, and never removes a recent one'
       keyed() {
-        panel_py "$CURSOR_HARNESS"'p = panel.Panel.__new__(panel.Panel)
+        panel_py "$GROK_HARNESS"'session(SID(1), "/w", model="claude-opus-5-5")
+p = panel.Panel.__new__(panel.Panel)
 p.mode, p.start_cwd, p.message, p.message_until = "list", os.environ["HOME"], "", 0
 p.dirty, p.lock, p.expanded, p.my_session = threading.Event(), threading.Lock(), set(), "session:me"
 asked, did = [], []
 panel.ask_float = lambda snippet, *args: asked.append((snippet, args)) or (0, "yes")
 panel.kill_agent = lambda a: did.append(("kill", a["id"])) or "killed"
 panel.rename_agent = lambda a, text: did.append(("rename", a["id"], text)) or "renamed"
-panel.set_cursor_model = lambda a, model: did.append(("model", a["id"], model)) or "switched"
+panel.set_grok_model = lambda a, model: did.append(("model", a["id"], model)) or "switched"
 panel.open_detached = lambda a, session: did.append(("open", a["kind"]))
 def settle():
     for t in threading.enumerate():
         if t is not threading.current_thread():
             t.join(5)
-running = {"key": SESSION, "id": SESSION, "pid": None, "kind": "background", "name": "probe", "cwd": WS,
-           "group": "idle", "pane": None, "lost": False, "model": None, "provider": "cursor"}
-recent = dict(running, key=CHAT, id=CHAT, kind="recent", group="recent")
-p.agents, p.selected_key = [running, recent], SESSION
+running = {"key": SID(1), "id": SID(1), "pid": 7, "kind": "interactive", "name": "probe", "cwd": "/w",
+           "group": "idle", "pane": {"block": "b1"}, "lost": False, "model": ("high", "opus 5.5"), "provider": "grok"}
+recent = dict(running, key=SID(2), id=SID(2), pid=None, kind="recent", group="recent", pane=None)
+p.agents, p.selected_key = [running, recent], SID(1)
 p.on_key("r"); settle()
 print(asked[-1][0].startswith("mux::line"), asked[-1][1], did[-1][2], p.message)
-p.on_key("m"); print(p.mode, p.choices == panel.CURSOR_MODELS, p.choice)
-p.on_key("2"); settle(); print(p.mode, did[-1][2], p.message)
+p.on_key("m"); print(p.mode, p.choices == panel.GROK_MODELS, p.choice)
+p.on_key("1"); settle(); print(p.mode, did[-1][2], p.message)
 p.on_key("ctrl+x"); settle()
-print(asked[-1][0].startswith("mux::confirm --danger"), asked[-1][1], did[-1])
-p.selected_key = CHAT; asked.clear(); did.clear()
+print(asked[-1][0].startswith("mux::confirm --danger"), asked[-1][1], did[-1] == ("kill", SID(1)))
+p.selected_key = SID(2); asked.clear(); did.clear()
 for k in ("r", "m", "ctrl+x"):
     p.on_key(k); print(p.message)
 print(asked, did)
@@ -1516,30 +1403,28 @@ print(p.on_key("enter"), did)'
       }
       When call keyed
       The output should equal "True ('probe',) yes renamed
-choose True 0
-list composer-2.5 switched
-True ('Stop “probe”? It keeps its history.',) ('kill', 'cursor-cursor-persist-probe-b79188b078-1-532758')
+choose True 1
+list grok-4.7 switched
+True ('Stop “probe”? It keeps its history.',) True
 Not running; open it first
 Not running; open it first
-Not running; a Cursor chat is kept, not removed
+Not running; a Grok session is kept, not removed
 [] []
 True [('open', 'recent')]"
     End
 
-    It 'stops a running session with agent persist stop'
+    It 'stops a running session with SIGTERM to its pid'
       stopped() {
-        spec_sandbox
-        spec_stub "$SANDBOX" agent 'echo "Stopped persistent session: $3"'
-        export CURSOR_BIN="$SANDBOX/agent"
-        panel_py 'print(panel.kill_agent({"provider": "cursor", "kind": "background", "id": "sess1", "pid": None}))'
-        spec_stub_calls "$SANDBOX" agent
-        spec_stub "$SANDBOX" agent 'echo "Cursor-managed persistent session not found: $3"' 'exit 1'
-        panel_py 'print(panel.kill_agent({"provider": "cursor", "kind": "background", "id": "bogus-id", "pid": None}))'
+        panel_py 'import subprocess
+child = subprocess.Popen(["sleep", "30"])
+print(panel.kill_agent({"provider": "grok", "kind": "interactive", "id": "s1", "pid": child.pid}))
+print(child.wait(5) == -15)
+print(panel.kill_agent({"provider": "grok", "kind": "interactive", "id": "s1", "pid": child.pid}))'
       }
       When call stopped
-      The output should equal "Stopped; its chat is kept
-persist stop sess1
-cursor-agent persist stop failed"
+      The output should equal "Stopped; resume it with grok --resume
+True
+Could not stop it: No such process"
     End
   End
 End

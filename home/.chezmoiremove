@@ -240,3 +240,8 @@ README.md
 .config/zellij/themes/chezmoi-system.kdl
 .local/lib/mux/zellij.zsh
 .local/lib/zellij.zsh
+
+# ── cursor-bg-session: Cursor left the agents panel (2026-12-03) ──────────
+# Grok Build replaced the Cursor CLI, and the panel lists Grok sessions from
+# Grok's own files. .local/libexec is ignored on no profile.
+.local/libexec/cursor-bg-session
