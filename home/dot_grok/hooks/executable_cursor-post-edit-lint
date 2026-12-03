@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Grok PostToolUse adapter for Cursor's afterFileEdit lint hook
+# (~/.cursor/hooks/post-edit-lint.sh), which Grok does not run from
+# ~/.cursor/hooks.json. Lint findings are handed to the model.
+set -euo pipefail
+
+out=$(jq -c '{file_path: .toolInput.file_path, hook_event_name: "afterFileEdit"}' \
+  | "$HOME/.cursor/hooks/post-edit-lint.sh")
+
+[ -z "$out" ] || jq -nc --arg o "$out" '{hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $o}}'

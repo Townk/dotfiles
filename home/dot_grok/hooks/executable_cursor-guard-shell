@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Grok PreToolUse adapter for Cursor's beforeShellExecution guard
+# (~/.cursor/hooks/guard-shell.sh). Grok runs Cursor's own hook entries only
+# under preToolUse, so the guard is fed a Cursor-shaped payload from here and
+# its permission reply is translated to Grok's decision reply.
+set -euo pipefail
+
+input=$(cat)
+
+# A cut command hides its tail from the guard's pattern checks.
+if [ "$(jq -r '.toolInputTruncated' <<<"$input")" != false ]; then
+  jq -nc '{decision: "deny", reason: "command too long for guard-shell.sh to check"}'
+  exit 0
+fi
+
+reply=$(jq -c '{command: .toolInput.command, cwd: (.toolInput.cwd // .cwd), hook_event_name: "beforeShellExecution"}' <<<"$input" \
+  | "$HOME/.cursor/hooks/guard-shell.sh")
+
+jq -c '{decision: .permission} + (if (.agentMessage // .userMessage) then {reason: (.agentMessage // .userMessage)} else {} end)' <<<"$reply"

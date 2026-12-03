@@ -213,6 +213,7 @@ Library/**
        .cursor                          agent config (agents, rules, skills)
        .local/bin/ai-commit-cursor      cursor harness for the ai-commit dispatcher
        …/_ai-commit-cursor              that harness's completion
+       .grok                            Grok Build's links/adapters into .cursor
      ai-commit auto-discovers its `ai-commit-*` workers and probe-gates them, so
      dropping the worker just leaves `pi` as the sole harness; the templated
      _ai-commit completion likewise omits the cursor option off-work. Matching
@@ -220,6 +221,8 @@ Library/**
 {{ if ne .profile "work" -}}
 .cursor
 .cursor/**
+.grok
+.grok/**
 .local/bin/ai-commit-cursor
 .local/share/zsh/site-functions/_ai-commit-cursor
 {{/* Atlassian (acli) agent skills are work tooling; keep them off personal
