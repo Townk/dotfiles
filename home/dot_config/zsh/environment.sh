@@ -27,6 +27,13 @@ export MPLCONFIGDIR="$XDG_CACHE_HOME/matplotlib"
 # panel attaches — had no EDITOR and macOS opened its default app instead.
 export EDITOR=nvim
 
+# Grok Build has no custom palettes; its `terminal` theme draws from the
+# terminal's ANSI palette, which theme.yaml generates. Set here rather than in
+# ~/.grok/config.toml, which Grok rewrites itself. The theme is behind a
+# rollout flag: without GROK_TERMINAL_THEME it silently falls back to GrokNight.
+export GROK_TERMINAL_THEME=1
+export GROK_THEME=terminal
+
 # Rust is managed by mise's rustup backend. mise reads MISE_*_HOME and then
 # re-exports CARGO_HOME/RUSTUP_HOME from them — setting CARGO_HOME directly here
 # wouldn't survive `mise activate`. The toolchain stays rustup-managed under
