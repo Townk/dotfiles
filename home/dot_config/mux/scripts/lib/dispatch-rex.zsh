@@ -412,6 +412,49 @@ _ql_rx_focus_app_window() {
   [[ "$(_ql_rx_hs "local w = hs.window.get($1) return tostring(w ~= nil and w:focus() ~= nil)")" == true ]]
 }
 
+# _ql_rx_window_ids — every Rex app window's id, one per line.
+_ql_rx_window_ids() {
+  _ql_rx_hs 'local t = {}
+    for _, a in ipairs(hs.application.applicationsForBundleID("com.superlogical.rex")) do
+      for _, w in ipairs(a:allWindows()) do t[#t + 1] = w:id() end
+    end
+    return table.concat(t, "\n")'
+}
+
+# _ql_rx_front_window — the id of the focused window, any app's.
+_ql_rx_front_window() {
+  _ql_rx_hs 'local w = hs.window.focusedWindow() return w and w:id() or ""'
+}
+
+# _ql_rx_window_title <id> — that window's title.
+_ql_rx_window_title() {
+  _ql_rx_hs "local w = hs.window.get($1) return w and w:title() or \"\""
+}
+
+# jq: does a window's tab strip match a session's window labels? A default
+# "Window <id>" label shows as a generated title, so it matches anything.
+_ql_rx_same_tabs='def same($tabs; $labels): ($tabs | length) == ($labels | length) and
+  ([range($tabs | length)] | all(. as $i | $tabs[$i] == $labels[$i] or ($labels[$i] | test("^Window [0-9a-f]{8}$"))));'
+
+# _ql_rx_local_windows [label] — the app windows that show a session of THIS
+# machine's server (only the one of that label, given one): the title names
+# a local session and the tab strip is that session's window list. A remote
+# session of the same label has other tabs; windows whose tabs cannot be
+# read are left out.
+_ql_rx_local_windows() {
+  local sid label view
+  local -a locals=()
+  while IFS=$'\t' read -r sid label; do
+    [[ -n "${1-}" && "$label" != "$1" ]] && continue
+    view="$(_mux_rx_view --timeout 3s "$sid" | jq -c --arg l "$label" '{label: $l, tabs: [.windows[]?.label]}' 2>/dev/null)"
+    [[ -n "$view" ]] && locals+=("$view")
+  done < <(_mux_rx_run --timeout 3s ls --json 2>/dev/null | jq -r '.sessions[]? | [.session_id, .label] | @tsv' 2>/dev/null)
+  ((${#locals})) || return 0
+  _ql_rx_app_windows | jq -r --argjson locals "[${(j:,:)locals}]" "$_ql_rx_same_tabs"'
+    .[] | select((.tabs | length) > 0)
+    | select(. as $w | $locals | any(.[]; . as $s | ($w.title | endswith(" - " + $s.label)) and same($w.tabs; $s.tabs))) | .id' 2>/dev/null
+}
+
 # _ql_rx_remote_main_candidates <label> — the app windows whose title says
 # they show a session labelled <label> that is NOT one of ours: one whose
 # tab strip is not the window list of any local session of that label. The
@@ -425,9 +468,7 @@ _ql_rx_remote_main_candidates() {
     jq -r --arg l "$label" '.sessions[]? | select(.label == $l) | .session_id'); do
     locals+=("$(_mux_rx_view --timeout 3s "$sid" | jq -c '[.windows[]?.label]' 2>/dev/null)")
   done
-  _ql_rx_app_windows | jq -r --arg l "$label" --argjson locals "[${(j:,:)locals}]" '
-    def same($tabs; $labels): ($tabs | length) == ($labels | length) and
-      ([range($tabs | length)] | all(. as $i | $tabs[$i] == $labels[$i] or ($labels[$i] | test("^Window [0-9a-f]{8}$"))));
+  _ql_rx_app_windows | jq -r --arg l "$label" --argjson locals "[${(j:,:)locals}]" "$_ql_rx_same_tabs"'
     .[] | select(.title | endswith(" - " + $l)) | select((.tabs | length) > 0)
     | select(. as $w | $locals | all(. as $s | same($w.tabs; $s) | not)) | .id' 2>/dev/null
 }
@@ -472,7 +513,10 @@ ql_rx_focus_remote_main() {
 # The session is made only when the box has none of that name: under a
 # lock, so two launches cannot both make one, and never when the listing
 # itself failed. A box's `Main` from before sessions carried the host is
-# renamed instead, so its shells carry on.
+# renamed instead, so its shells carry on — unless another app (the box's
+# own, say) shows it. The app switched is ours, found by this machine's app
+# label: a Mac box has its own app connected too. No flock (macOS): the
+# lock is a directory.
 #
 # With [prepare] (a function), the box resolves everything first, then waits:
 # prepare runs once it is ready, and only then is the session selected — a
@@ -483,35 +527,65 @@ ql_rx_focus_remote_main() {
 # shell exits (it cannot see the app's windows). Showing it in the front
 # window removes the mark: that window was the user's before.
 ql_rx_open_remote_main() {
-  local ssh_host="$1" prepare="${2-}" rc=0 host_label msg line="" prepared=1 pid
+  local ssh_host="$1" prepare="${2-}" rc=0 host_label msg line="" prepared=1 pid app_label
   local remote='
     rex=~/.local/bin/rex
-    apps=$($rex client ls --json | jq -r ".clients[]? | select(.info.kind == \"app\" and .connection_state == \"connected\") | [.client_id, .info.label // \"\"] | join(\" \")")
+    [ -x "$rex" ] || rex="$HOME/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex"
+    [ -x "$rex" ] || exit 8
+    clients=$("$rex" client ls --json) || exit 3
+    apps=$(printf "%s" "$clients" | jq -r --arg l "$3" ".clients[]? | select(.info.kind == \"app\" and .connection_state == \"connected\") | select(\$l == \"\" or .info.label == \$l) | [.client_id, .info.label // \"\"] | join(\" \")")
     case $(printf "%s" "$apps" | grep -c .) in
       0) exit 3 ;;
       1) ;;
       *) exit 4 ;;
     esac
-    exec 9>"${XDG_RUNTIME_DIR:-/tmp}/quick-launch-rex-main.lock"
-    flock -w 20 9 || exit 6
-    sessions=$($rex ls --json) || exit 5
+    shown=$(printf "%s" "$clients" | jq -c --arg l "$3" "[.clients[]? | select(.info.kind == \"app\" and .connection_state == \"connected\" and \$l != \"\" and .info.label != \$l) | .session_ids[]?]") || exit 5
+    lock="${XDG_RUNTIME_DIR:-/tmp}/quick-launch-rex-main.lock"
+    lockdir=""
+    if command -v flock >/dev/null 2>&1; then
+      exec 9>"$lock"
+      flock -w 20 9 || exit 6
+    else
+      lockdir="$lock.d"
+      n=0
+      until mkdir "$lockdir" 2>/dev/null; do
+        if [ -n "$(find "$lockdir" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+          rmdir "$lockdir" 2>/dev/null && continue
+        fi
+        n=$((n + 1))
+        [ "$n" -lt 40 ] || exit 6
+        sleep 0.5
+      done
+      trap "rmdir \"$lockdir\" 2>/dev/null" EXIT
+    fi
+    sessions=$("$rex" ls --json) || exit 5
     sid=$(printf "%s" "$sessions" | jq -er --arg l "$2" "[.sessions[]? | select(.label == \$l) | .session_id] | first // \"\"") || exit 5
     if [ -z "$sid" ]; then
-      sid=$(printf "%s" "$sessions" | jq -er "[.sessions[]? | select(.label == \"Main\") | .session_id] | first // \"\"") || exit 5
+      sid=$(printf "%s" "$sessions" | jq -er --argjson shown "$shown" "[.sessions[]? | select(.label == \"Main\") | .session_id | select(. as \$s | \$shown | index([\$s]) | not)] | first // \"\"") || exit 5
       if [ -n "$sid" ]; then
-        $rex session rename "$sid" "$2" >/dev/null || exit 5
+        "$rex" session rename "$sid" "$2" >/dev/null || exit 5
       else
-        sid=$($rex new "$2" --json | jq -r ".session_id // empty")
+        sid=$("$rex" new "$2" --json | jq -r ".session_id // empty")
       fi
     fi
     [ -n "$sid" ] || exit 5
     exec 9>&-
+    if [ -n "$lockdir" ]; then
+      rmdir "$lockdir" 2>/dev/null
+      trap - EXIT
+    fi
     if [ "${1-}" = hold ]; then
       echo ready
       read -r go && [ "$go" = go ] || exit 7
     fi
-    $rex -C "${apps%% *}" do session.select "session_id=$sid" >/dev/null || exit $?
+    "$rex" -C "${apps%% *}" do session.select "session_id=$sid" >/dev/null || exit $?
     marks="${XDG_RUNTIME_DIR:-/tmp}/rex-window-close"
+    ls "$marks" 2>/dev/null | while read -r m; do
+      case $m in session:*) ;; *) continue ;; esac
+      [ "$m" = "$sid" ] && continue
+      printf "%s" "$sessions" | jq -e --arg s "$m" "any(.sessions[]?; .session_id == \$s)" >/dev/null
+      [ $? -eq 1 ] && rm -f "$marks/$m"
+    done
     if [ "${1-}" = hold ]; then
       mkdir -p "$marks" && printf "%s\n" "${apps#* }" >"$marks/$sid" || :
     else
@@ -520,11 +594,13 @@ ql_rx_open_remote_main() {
   '
   host_label="$(_mux_rx_run --timeout 3s hosts --json 2>/dev/null |
     jq -r --arg e "ssh://$ssh_host" '[.hosts[]?.host | select(.endpoints | index($e)) | .label] | first // empty')" || :
+  app_label="$(_mux_rx_app_clients --local --label | head -n 1)" || :
+  app_label="${app_label#* * }"
   ql_rx_status set "Connecting to ${host_label:-$ssh_host}…" || :
   if [[ -z "$prepare" ]]; then
-    ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- show ${(qq)rsession}; $remote" >/dev/null </dev/null || rc=$?
+    ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- show ${(qq)rsession} ${(qq)app_label}; $remote" >/dev/null </dev/null || rc=$?
   else
-    coproc ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- hold ${(qq)rsession}; $remote"
+    coproc ssh -o ClearAllForwardings=yes -o BatchMode=yes "$ssh_host" "set -- hold ${(qq)rsession} ${(qq)app_label}; $remote"
     pid=$!
     read -r -t 40 -p line || :
     if [[ "$line" == ready ]]; then
@@ -539,10 +615,11 @@ ql_rx_open_remote_main() {
   fi
   case $rc in
     3) msg="Rex for Mac is not connected to '$ssh_host' — connect to host '${host_label:-$ssh_host}' in Rex for Mac first" ;;
-    4) msg="several Rex apps are connected to '$ssh_host'; not guessing which one to switch" ;;
+    4) msg="several Rex apps${app_label:+ labelled '$app_label'} are connected to '$ssh_host'; not guessing which one to switch" ;;
     5) msg="could not find or create session '$rsession' on '$ssh_host'" ;;
     6) msg="another quick launch is still opening '$rsession' on '$ssh_host'" ;;
     7) msg="the new window was not ready, so '$rsession' on '$ssh_host' was not shown" ;;
+    8) msg="no rex CLI found on '$ssh_host'" ;;
     *) msg="opening '$rsession' on '$ssh_host' failed (exit $rc)" ;;
   esac
   echo "quick-launch: $msg" >&2
@@ -562,8 +639,12 @@ ql_rx_open_workspace() {
   if [[ -n "$ssh_host" ]]; then
     rsession="$(_ql_rx_remote_session "$ssh_host" "$ws")"
     ql_rx_focus_remote_main "$rsession" && return 0
-    ql_rx_open_remote_main "$ssh_host"
-    return
+    ql_rx_open_remote_main "$ssh_host" || return
+    # The front window was the user's before: not one rexwin may close.
+    local front
+    front="$(_ql_rx_front_window)" || front=""
+    [[ -n "$front" ]] && rm -f -- "$(_ql_rx_window_registry)/$front"
+    return 0
   fi
 
   sid="$(ql_rx_session_id "$sname")"
@@ -590,53 +671,96 @@ ql_rx_session_ids() {
   _mux_rx_run --timeout 3s ls --json 2>/dev/null | jq -r '.sessions[]?.session_id // empty'
 }
 
-# _ql_rx_new_app_window — open a new app window in $client and set the
-# caller's `fresh` to the session the app made for it.
+# _ql_rx_new_app_window — open a new app window in $client. The app makes
+# the new window's session on the host its front window shows, so a window
+# showing a session of this machine's server is raised first: the caller's
+# `origin` when it is one, else the first. With none, the front is left as
+# it is (the caller's `origin` raised), and the session may land on a box.
+# Sets the caller's `new_window` to the window's id and `fresh` to its
+# session when that is on this machine's server (empty otherwise: which
+# box holds it cannot be told). Fails only when neither turned up.
 _ql_rx_new_app_window() {
-  local i
-  local -a before now new
-  before=("${(@f)$(ql_rx_session_ids)}")
+  local i pick seen=0
+  local -a before had now new locals
+  locals=(${(f)"$(_ql_rx_local_windows)"})
+  pick="${locals[(r)${origin-}]-}"
+  [[ -n "$pick" ]] || pick="${locals[1]-${origin-}}"
+  [[ -n "$pick" ]] && _ql_rx_focus_app_window "$pick" || :
+  had=(${(f)"$(_ql_rx_window_ids)"})
+  before=(${(f)"$(ql_rx_session_ids)"})
   if ! _mux_rx_run --timeout 5s -C "$client" do client.window.new >/dev/null 2>&1; then
     echo "quick-launch: the Rex app refused a new window (is Remote Control on?)" >&2
     return 1
   fi
-  # The session the new window made: the one id that was not there before.
+  # What the new window made: the ids that were not there before. Once the
+  # window is there its session gets a second more to show up here; with no
+  # window list to compare (Hammerspoon unreadable) the session is enough.
   for i in {1..50}; do
-    now=("${(@f)$(ql_rx_session_ids)}")
-    new=("${(@)now:|before}")
-    fresh="${new[1]-}"
-    [[ -n "$fresh" ]] && return 0
+    if [[ -z "$fresh" ]]; then
+      now=(${(f)"$(ql_rx_session_ids)"})
+      new=("${(@)now:|before}")
+      fresh="${new[1]-}"
+    fi
+    if [[ -z "$new_window" ]]; then
+      now=(${(f)"$(_ql_rx_window_ids)"})
+      new=("${(@)now:|had}")
+      new_window="${new[1]-}"
+    fi
+    [[ -n "$fresh" ]] && { [[ -n "$new_window" ]] || ((! ${#had})); } && return 0
+    [[ -n "$new_window" ]] && (( ++seen > 10 )) && return 0
     sleep 0.1
   done
-  echo "quick-launch: the new Rex window did not report its session" >&2
+  [[ -n "$fresh" ]] && return 0
+  echo "quick-launch: the new Rex window did not show up" >&2
   return 1
 }
 
 # _ql_rx_remote_window_prepare — ql_rx_open_remote_main's prepare for a new
-# window: open it, then raise it again (best effort), in case another window
-# took the front meanwhile. The caller's `origin` window is raised first: the
-# app makes a new window's session on the host the front window shows, and
-# during the connect that may have become a remote one. Sets the caller's
-# `fresh`.
+# window: open it, and make sure it is the front window, which the box's
+# `session.select` lands in. Raised again a few times if another window took
+# the front; still not front, it fails and nothing is selected. Sets the
+# caller's `fresh` and `new_window`.
 _ql_rx_remote_window_prepare() {
-  local ids='local t = {}
-    for _, a in ipairs(hs.application.applicationsForBundleID("com.superlogical.rex")) do
-      for _, w in ipairs(a:allWindows()) do t[#t + 1] = w:id() end
-    end
-    return table.concat(t, "\n")'
-  local id="" i
-  local -a had now new
-  had=("${(@f)$(_ql_rx_hs "$ids")}")
-  [[ -n "$origin" ]] && _ql_rx_focus_app_window "$origin" || :
+  local i
   _ql_rx_new_app_window || return
-  for i in {1..30}; do
-    now=("${(@f)$(_ql_rx_hs "$ids")}")
-    new=("${(@)now:|had}")
-    id="${new[1]-}"
-    [[ -n "$id" ]] && break
+  if [[ -z "$new_window" ]]; then
+    echo "quick-launch: could not find the new Rex window; '$rsession' was not shown" >&2
+    return 1
+  fi
+  for i in {1..5}; do
+    [[ "$(_ql_rx_front_window)" == "$new_window" ]] && return 0
+    _ql_rx_focus_app_window "$new_window" || :
+    sleep 0.2
+  done
+  echo "quick-launch: the new Rex window would not stay in front; '$rsession' was not shown" >&2
+  return 1
+}
+
+# _ql_rx_window_registry — where Hammerspoon's rexwin finds the app windows
+# opened here for a remote session: one file per window, named after its
+# id. rexwin closes such a window once its session has ended in it — the
+# box cannot see which window that is.
+_ql_rx_window_registry() {
+  print -r -- "${XDG_STATE_HOME:-$HOME/.local/state}/rex-window-close/windows"
+}
+
+# _ql_rx_register_window <window> <session> <ssh-host>
+_ql_rx_register_window() {
+  local dir
+  dir="$(_ql_rx_window_registry)"
+  mkdir -p "$dir" || return
+  print -r -- "$2"$'\t'"$3" >"$dir/.$1.tmp" && mv -f "$dir/.$1.tmp" "$dir/$1"
+}
+
+# _ql_rx_window_shows <window> <label> — wait (up to 2 s) for that window's
+# title to name the session <label>.
+_ql_rx_window_shows() {
+  local i
+  for i in {1..20}; do
+    [[ "$(_ql_rx_window_title "$1")" == *" - $2" ]] && return 0
     sleep 0.1
   done
-  [[ -n "$id" ]] && _ql_rx_focus_app_window "$id" || :
+  return 1
 }
 
 # ql_rx_open_workspace_window <ws-json> — the workspace in a NEW app window
@@ -646,11 +770,12 @@ _ql_rx_remote_window_prepare() {
 # `client.window.new` takes no session: the app makes a fresh session for
 # the new window and shows it there. So a workspace that is not open yet is
 # BUILT INTO that session (renamed after it, its first window the
-# placeholder, as `rex new` would have made it). One that is open is
-# selected in the new window instead, and the fresh session is closed: a
-# window whose session is killed falls back to another, but this one
-# already shows the workspace. Needs Remote Control on in the app, as every
-# `rex -C … do` does.
+# placeholder, as `rex new` would have made it). One that is open and shown
+# in an app window (_ql_rx_local_windows) is brought forward instead, and no
+# window is opened. One open but shown nowhere is selected in the new
+# window, and the fresh session is closed: a window whose session is killed
+# falls back to another, but this one already shows the workspace. Needs
+# Remote Control on in the app, as every `rex -C … do` does.
 #
 # With `rex_ssh_host`, an app window already showing that box's session
 # (_ql_rx_remote_session) is brought forward instead, and no window is
@@ -660,7 +785,7 @@ _ql_rx_remote_window_prepare() {
 # session) and lands in the app's front window, so the window is opened only
 # once the box is ready to select, and raised again just before it does.
 ql_rx_open_workspace_window() {
-  local ws="$1" client="${REX_CLIENT:-}" sname sid fresh="" placeholder ssh_host rsession
+  local ws="$1" client="${REX_CLIENT:-}" sname sid fresh="" new_window="" placeholder ssh_host rsession
   if [[ -z "$client" ]]; then
     echo "quick-launch: no Rex app to open a window in (REX_CLIENT is unset)" >&2
     return 1
@@ -672,18 +797,38 @@ ql_rx_open_workspace_window() {
     rsession="$(_ql_rx_remote_session "$ssh_host" "$ws")"
     ql_rx_focus_remote_main "$rsession" && return 0
     local origin
-    origin="$(_ql_rx_hs 'local w = hs.window.focusedWindow() return w and w:id() or ""')" || origin=""
+    origin="$(_ql_rx_front_window)" || origin=""
     # On failure a window that was opened keeps its fresh session: an
     # ordinary new window.
     ql_rx_open_remote_main "$ssh_host" _ql_rx_remote_window_prepare || return
-    # Only while it is still the bare shell the window came with.
-    [[ -n "$fresh" && "$(_mux_rx_view "$fresh" | jq '[.windows[]?.layers[]?.blocks[]?] | length' 2>/dev/null)" == 1 ]] &&
+    # The fresh session goes only once the new window shows the box's, and
+    # only while it is still the bare shell the window came with.
+    if ! _ql_rx_window_shows "$new_window" "$rsession"; then
+      echo "quick-launch: '$rsession' did not show in the new window; its own session was kept" >&2
+      return 1
+    fi
+    _ql_rx_register_window "$new_window" "$rsession" "$ssh_host" || :
+    if [[ -z "$fresh" ]]; then
+      echo "quick-launch: the new window's own session is not on this Mac's server; it was kept" >&2
+      return 0
+    fi
+    [[ "$(_mux_rx_view "$fresh" | jq '[.windows[]?.layers[]?.blocks[]?] | length' 2>/dev/null)" == 1 ]] &&
       _mux_rx_run --timeout 5s kill "$fresh" >/dev/null 2>&1
     return 0
   fi
 
   sid="$(ql_rx_session_id "$sname")"
+  if [[ -n "$sid" ]]; then
+    local id
+    for id in ${(f)"$(_ql_rx_local_windows "$sname")"}; do
+      _ql_rx_focus_app_window "$id" && return 0
+    done
+  fi
   _ql_rx_new_app_window || return
+  if [[ -z "$fresh" ]]; then
+    echo "quick-launch: the new Rex window's session is not on this Mac's server" >&2
+    return 1
+  fi
 
   if [[ -n "$sid" ]]; then
     _mux_rx_run --timeout 5s -C "$client" do session.select "session_id=$sid" >/dev/null 2>&1 || {

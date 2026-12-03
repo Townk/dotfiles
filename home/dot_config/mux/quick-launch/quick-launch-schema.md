@@ -143,8 +143,10 @@ differs:
   ignored, because Rex splits by ratio. Floating sizes accept both.
 - `nested_mux` and `color` are ignored.
 - A workspace opens in a new app window on its own chord (`Cmd+Shift+Alt+S`,
-  `quick-launch open-window`): one that is open is shown there, one that is
-  not is built into the window's fresh session.
+  `quick-launch open-window`): one that is not open is built into the
+  window's fresh session, and one that is open is shown there. When an app
+  window already shows it (its title ends in ` - <name>` and its tabs are
+  that local session's), that window is only brought to the front.
 - A workspace with `rex_ssh_host` opens that host's own session
   (`rex_session`) in the app, in this window or a new one (see
   Workspace-Only Fields). When an app window already shows it, either chord

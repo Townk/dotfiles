@@ -37,13 +37,15 @@
 # pane goes: by the time any event about the close arrives the app has
 # already moved the window to another session, and focus raises no event.
 #
-# On a remote host there is no osascript and the server cannot see the
-# app's windows. There a session Quick Launch opened in a window of its own
-# (dispatch-rex.zsh, ql_rx_open_remote_main) is marked instead: the launch
-# leaves the app's label in $XDG_RUNTIME_DIR/rex-window-close/<session>,
-# and that app still showing the session stands for the window checks. A
-# shell that exits from that window leaves it the app's main one, the window
-# `client.window.close` takes from any server (measured).
+# A session another Mac's Quick Launch opened here in a window of its own
+# (dispatch-rex.zsh, ql_rx_open_remote_main) is marked: the launch leaves
+# that app's label in $XDG_RUNTIME_DIR/rex-window-close/<session>. Its
+# window is never closed from here — this box cannot see it, and
+# `client.window.close` takes whichever window is that app's main one
+# (measured: with windows on several hosts, the wrong one). That Mac's
+# Hammerspoon (modules/rexwin) closes it once the session has ended, so here
+# the session only ends. A box that is a Mac too (its own app, its own
+# watcher) tells such a mark from its own by the label: its ComputerName.
 emulate -L zsh
 set -u
 
@@ -77,8 +79,7 @@ should_close() {
     jq -r '.blocks[]?.block_id' 2>/dev/null)" || return 1
   [[ "$blocks" == "$1" ]] || return 1
   if [[ -r "$marks/$sid" ]]; then
-    [[ $'\n'"$(_mux_rx_app_clients --local --session "$sid" --label 2>/dev/null)"$'\n' == *" $sid $(<"$marks/$sid")"$'\n'* ]]
-    return
+    [[ "$(<"$marks/$sid")" == "${REX_WINDOW_CLOSE_LABEL-$(scutil --get ComputerName 2>/dev/null)}" ]] || return 1
   fi
   windows="$(osascript -e 'tell application "System Events" to count windows of process "Rex"' 2>/dev/null)"
   (( ${windows:-0} > 1 )) || return 1
@@ -86,11 +87,15 @@ should_close() {
   [[ "$main" == "$label" || "$main" == *" - $label" ]]
 }
 
-# close_window — the app's main window, through the app showing the session.
+# close_window — the app's main window, through the app showing the session:
+# the marked one, when there is a mark.
 close_window() {
-  local target
-  target="$(_mux_rx_app_clients --local --session "$sid" 2>/dev/null)"
-  target="${target%%$'\n'*}"
+  local target="" mark=""
+  local -a apps
+  apps=("${(@f)$(_mux_rx_app_clients --local --session "$sid" --label 2>/dev/null)}")
+  [[ -r "$marks/$sid" ]] && mark="$(<"$marks/$sid")"
+  [[ -n "$mark" ]] && target="${apps[(r)* $sid $mark]-}"
+  [[ -n "$target" ]] || target="${apps[1]-}"
   [[ -n "$target" ]] || return 1
   _mux_rx_run --timeout 3s -C "${target%% *}" do client.window.close >/dev/null 2>&1
 }

@@ -26,7 +26,8 @@ case "$args" in
   *"window ls"*)
     printf '{"session_id":"session:proj","label":"Proj","windows":[]}\n' ;;
   *"client ls"*)
-    printf '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]}]}\n' ;;
+    if [ -n "${WC_CLIENTS:-}" ]; then printf '{"clients":[%s]}\n' "$WC_CLIENTS"
+    else printf '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]}]}\n'; fi ;;
   *" ls --json"*)
     printf '{"sessions":[{"session_id":"session:proj","label":"Proj"}]}\n' ;;
   *" do "* | *" kill "*) printf '%s\n' "$args" >>"$WC_LOG" ;;
@@ -43,7 +44,7 @@ EOF
     export MUX_REX_BIN="$WC_TMP/bin/rex"
     PATH="$WC_TMP/bin:$PATH"
   }
-  cleanup() { rm -rf "$WC_TMP"; unset REX_WINDOW_CLOSE_POLL REX_WINDOW_CLOSE_SETTLE WC_LAST_EXIT MUX_REX_BIN WC_LOG WC_BLOCKS WC_WINDOWS WC_MAIN; }
+  cleanup() { rm -rf "$WC_TMP"; unset REX_WINDOW_CLOSE_POLL REX_WINDOW_CLOSE_SETTLE WC_LAST_EXIT MUX_REX_BIN WC_LOG WC_BLOCKS WC_WINDOWS WC_MAIN WC_CLIENTS REX_WINDOW_CLOSE_LABEL; }
   BeforeEach 'setup'
   AfterEach 'cleanup'
 
@@ -92,30 +93,39 @@ EOF
     The output should equal ''
   End
 
-  # A remote host: no window to see, so Quick Launch's mark stands for the
-  # window checks (osascript is made to fail every one of them here).
-  It 'closes a marked session'\''s window when its app still shows it, and drops the mark'
-    marked() {
-      export XDG_RUNTIME_DIR="$WC_TMP/run" WC_WINDOWS=1 WC_MAIN=''
-      mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
-      echo MAC1 >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
-      run_close
-      [ -e "$XDG_RUNTIME_DIR/rex-window-close/session:proj" ] && echo mark-left || :
-    }
+  # A session another Mac's Quick Launch opened here: its window is that
+  # Mac's to close (hammerspoon rexwin). This box's own label is
+  # REX_WINDOW_CLOSE_LABEL (the spec's seam for its ComputerName).
+  mark() {
+    export XDG_RUNTIME_DIR="$WC_TMP/run"
+    mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
+    echo "$1" >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
+  }
+
+  It 'leaves the window of a session another Mac marked, on a box with no windows'
+    marked() { export WC_WINDOWS=0 WC_MAIN=''; mark MAC1; run_close; }
     When call marked
-    The output should include '-C client:app do client.window.close'
-    The output should not include 'mark-left'
+    The output should equal ''
   End
 
-  It 'leaves the window when the mark names another app'
-    marked_other() {
-      export XDG_RUNTIME_DIR="$WC_TMP/run"
-      mkdir -p "$XDG_RUNTIME_DIR/rex-window-close"
-      echo MAC2 >"$XDG_RUNTIME_DIR/rex-window-close/session:proj"
+  # The box is a Mac too, whose own app shows the session in its main
+  # window: still not this box's window to close.
+  It 'leaves its own app'\''s window alone for a session another Mac marked'
+    marked_here() { export REX_WINDOW_CLOSE_LABEL=BOX; mark MAC1; run_close; }
+    When call marked_here
+    The output should equal ''
+  End
+
+  It 'closes through the marked app when the mark is this machine'\''s own'
+    marked_own() {
+      export REX_WINDOW_CLOSE_LABEL=MAC1
+      export WC_CLIENTS='{"client_id":"client:box","info":{"kind":"app","label":"MAC2"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]},{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:proj"]}'
+      mark MAC1
       run_close
     }
-    When call marked_other
-    The output should equal ''
+    When call marked_own
+    The output should include '-C client:app do client.window.close'
+    The output should not include 'client:box'
   End
 
   # A Quick Launch command ending: its pane was kept open, and the watcher
@@ -132,6 +142,13 @@ EOF
       When call after_exit
       The line 1 should include '-C client:app do client.window.close'
       The line 2 should include 'kill session:proj'
+    End
+
+    It 'only ends a session another Mac marked, leaving its window to that Mac'
+      marked_exit() { export REX_WINDOW_CLOSE_LABEL=BOX; mark MAC1; after_exit; }
+      When call marked_exit
+      The output should include 'kill session:proj'
+      The output should not include 'client.window.close'
     End
 
     It 'ends the session, keeping the window, when it is the app'\''s only one'

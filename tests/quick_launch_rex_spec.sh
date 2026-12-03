@@ -193,6 +193,10 @@ Describe 'quick-launch on Rex'
       WIN_LOG=$(mktemp)
       _mux_rx_run() {
         [[ "$1" == --timeout ]] && shift 2
+        if [[ "$*" == "ls --json" ]]; then
+          print -r -- '{"sessions":[{"session_id":"session:proj","label":"proj"}]}'
+          return 0
+        fi
         print -r -- "$*" >>"$WIN_LOG"
         [[ "$*" == *client.window.new* ]] && : >"$WIN_LOG.opened"
         return 0
@@ -202,15 +206,37 @@ Describe 'quick-launch on Rex'
         [[ -e "$WIN_LOG.opened" ]] && print -r -- session:fresh
         return 0
       }
-      _mux_rx_view() { print -r -- '{"windows":[{"window_id":"window:first"}]}'; }
+      _mux_rx_view() { print -r -- '{"windows":[{"window_id":"window:first","label":"edit"}]}'; }
+      SW_WINDOWS='[]'
+      _ql_rx_app_windows() { print -r -- "$SW_WINDOWS"; }
+      _ql_rx_focus_app_window() { print -r -- "focus $1" >>"$WIN_LOG"; }
+      _ql_rx_hs() { return 1; }
     }
     cleanup() { rm -f "$WIN_LOG" "$WIN_LOG.opened"; unset REX_SESSION REX_CLIENT; }
     BeforeEach 'setup'
     AfterEach 'cleanup'
     calls() { ql_dispatch_window "$1" && cat "$WIN_LOG"; }
 
-    It 'shows an open workspace in the new window and closes the session it made'
+    It 'brings forward the window that already shows an open workspace, and opens none'
       ql_rx_session_id() { print -r -- session:proj; }
+      SW_WINDOWS='[{"id":7,"title":"zsh - other","tabs":["zsh"]},{"id":8,"title":"edit - proj","tabs":["edit"]}]'
+      When call calls proj
+      The output should equal "focus 8"
+    End
+
+    It 'shows an open workspace no window shows in the new window and closes the session it made'
+      ql_rx_session_id() { print -r -- session:proj; }
+      SW_WINDOWS='[{"id":7,"title":"zsh - other","tabs":["zsh"]}]'
+      When call calls proj
+      The line 1 should equal "-C client:app do client.window.new"
+      The line 2 should equal "-C client:app do session.select session_id=session:proj"
+      The line 3 should equal "kill session:fresh"
+      The lines of output should equal 3
+    End
+
+    It 'does not take a remote window of the same name for the open workspace'
+      ql_rx_session_id() { print -r -- session:proj; }
+      SW_WINDOWS='[{"id":9,"title":"zsh - proj","tabs":["zsh"]}]'
       When call calls proj
       The line 1 should equal "-C client:app do client.window.new"
       The line 2 should equal "-C client:app do session.select session_id=session:proj"
@@ -244,7 +270,9 @@ Describe 'quick-launch on Rex'
 #!/bin/sh
 printf '%s;' "$@" >>"$HOME/rex.log"; echo >>"$HOME/rex.log"
 case "$*" in
-  "client ls --json") echo '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected"}]}' ;;
+  "client ls --json")
+    if [ -r "$HOME/clients.json" ]; then cat "$HOME/clients.json"
+    else echo '{"clients":[{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected"}]}'; fi ;;
   "ls --json") cat "$HOME/sessions.json" ;;
   new\ *) echo '{"session_id":"session:new"}' ;;
 esac
@@ -256,14 +284,18 @@ EOS
         case "$*" in
           "hosts --json") print -r -- '{"hosts":[{"host":{"label":"Studio Shell","endpoints":["ssh://studio-shell"]}},{"host":{"label":"Lab","endpoints":["ssh://lab-box"]}}]}' ;;
           "ls --json") print -r -- '{"sessions":[{"session_id":"session:local","label":"Main"}]}' ;;
+          "client ls --json") print -r -- '{"clients":[{"client_id":"client:here","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:local"]}]}' ;;
         esac
       }
       _mux_rx_view() { print -r -- '{"windows":[{"label":"edit"}]}'; }
       _ql_rx_app_windows() { print -r -- "$RM_WINDOWS"; }
       _ql_rx_focus_app_window() { print -r -- "focus $1" >>"$RM_TMP/focus.log"; }
+      _ql_rx_front_window() { cat "$RM_TMP/front" 2>/dev/null || :; }
       ql_rx_status() { :; }
       sleep() { :; }
       ssh() { HOME="$RM_BOX" PATH="$RM_BOX/bin:$PATH" XDG_RUNTIME_DIR="$RM_BOX/run" sh -c "${@[-1]}"; }
+      export XDG_STATE_HOME="$RM_TMP/state"
+      RM_REG="$RM_TMP/state/rex-window-close/windows"
     }
     cleanup() { rm -rf "$RM_TMP"; }
     BeforeEach 'setup'
@@ -312,6 +344,224 @@ EOS
       The line 3 should equal "new;Lab's Main;--json;"
       The line 4 should equal "-C;client:app;do;session.select;session_id=session:new;"
       The status should be success
+    End
+
+    # A Mac box: its own app is connected to its server as well, its CLI is
+    # only in the app bundle, and it has no flock.
+    box_clients() { print -r -- "{\"clients\":[$1]}" >"$RM_BOX/clients.json"; }
+    ours() { print -r -- '{"client_id":"client:app","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","session_ids":[]}'; }
+    no_flock() {
+      local t
+      mkdir -p "$RM_TMP/nofl"
+      for t in jq grep mkdir rmdir find sleep cat rm head ls; do ln -s "$(command -v "$t")" "$RM_TMP/nofl/$t"; done
+      ssh() { HOME="$RM_BOX" PATH="$RM_TMP/nofl" XDG_RUNTIME_DIR="$RM_BOX/run" /bin/sh -c "${@[-1]}"; }
+    }
+    lock_left() { [[ -e "$RM_BOX/run/quick-launch-rex-main.lock.d" ]] && print -r -- lock-left || :; }
+
+    It 'switches this machine'\''s app, by its label, when the box'\''s own app is connected too'
+      box_clients '{"client_id":"client:boxapp","info":{"kind":"app","label":"BOX"},"connection_state":"connected","session_ids":["session:other"]},'"$(ours)"
+      box_sessions '{"session_id":"session:main","label":"Main"}'
+      When call open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      The line 3 should equal "session;rename;session:main;Main (studio-shell);"
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:main;"
+      The status should be success
+    End
+
+    It 'leaves a Main that another app shows, and makes the host'\''s session'
+      box_clients '{"client_id":"client:boxapp","info":{"kind":"app","label":"BOX"},"connection_state":"connected","session_ids":["session:main"]},'"$(ours)"
+      box_sessions '{"session_id":"session:main","label":"Main"}'
+      When call open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      The line 3 should equal "new;Main (studio-shell);--json;"
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:new;"
+      The output should not include "rename"
+      The status should be success
+    End
+
+    It 'will not guess between two apps of this machine'\''s label'
+      box_clients "$(ours),$(ours | sed s/client:app/client:app2/)"
+      box_sessions ''
+      When call open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      The status should be failure
+      The stderr should include "several Rex apps labelled 'MAC1'"
+    End
+
+    It 'runs the CLI from the app bundle when the box has no ~/.local/bin/rex'
+      bundled() {
+        local dir="$RM_BOX/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS"
+        mkdir -p "$dir" && mv "$RM_BOX/.local/bin/rex" "$dir/rex"
+        box_sessions ''
+        open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      }
+      When call bundled
+      The line 3 should equal "new;Main (studio-shell);--json;"
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:new;"
+      The status should be success
+    End
+
+    It 'says so when the box has no rex at all'
+      rm "$RM_BOX/.local/bin/rex"
+      When call open '{"id":"studio","rex_ssh_host":"studio-shell"}'
+      The status should be failure
+      The stderr should include "no rex CLI found on 'studio-shell'"
+    End
+
+    It 'locks with a directory where there is no flock, and removes it'
+      locked() { no_flock; box_sessions ''; open '{"id":"studio","rex_ssh_host":"studio-shell"}' && lock_left; }
+      When call locked
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:new;"
+      The output should not include "lock-left"
+      The status should be success
+    End
+
+    It 'takes over a stale lock directory'
+      stale() {
+        no_flock
+        box_sessions ''
+        mkdir "$RM_BOX/run/quick-launch-rex-main.lock.d"
+        touch -t 200001010000 "$RM_BOX/run/quick-launch-rex-main.lock.d"
+        open '{"id":"studio","rex_ssh_host":"studio-shell"}' && lock_left
+      }
+      When call stale
+      The line 4 should equal "-C;client:app;do;session.select;session_id=session:new;"
+      The output should not include "lock-left"
+      The status should be success
+    End
+
+    It 'takes the front window it showed the session in off the close registry'
+      unregister() {
+        mkdir -p "$RM_REG"
+        print -r -- $'Main (lab-box)\tlab-box' >"$RM_REG/13"
+        print -r -- $'Main (lab-box)\tlab-box' >"$RM_REG/14"
+        print -r -- 13 >"$RM_TMP/front"
+        box_sessions '{"session_id":"session:cm","label":"Main (studio-shell)"}'
+        open '{"id":"studio","rex_ssh_host":"studio-shell"}' >/dev/null && ls "$RM_REG"
+      }
+      When call unregister
+      The output should equal "14"
+      The status should be success
+    End
+
+    It 'clears the marks of sessions the box no longer has'
+      marks() {
+        local m="$RM_BOX/run/rex-window-close"
+        mkdir -p "$m"
+        print -r -- MAC1 >"$m/session:gone"
+        print -r -- MAC1 >"$m/session:keep"
+        print -r -- x >"$m/notes"
+        box_sessions '{"session_id":"session:cm","label":"Main (studio-shell)"},{"session_id":"session:keep","label":"Other"}'
+        open '{"id":"studio","rex_ssh_host":"studio-shell"}' >/dev/null && ls "$m"
+      }
+      When call marks
+      The output should equal "notes
+session:keep"
+      The status should be success
+    End
+
+    # The same box's session in a NEW app window. Window 21 shows this
+    # machine's `Main` (its tabs are that session's windows), 22 a remote
+    # session; client.window.new adds window 30 and, unless WN_REMOTE_FRESH,
+    # the local session session:fresh. The front window and every raise and
+    # local rex call go to one log, in order.
+    Describe 'in a new window'
+      win_setup() {
+        export REX_CLIENT=client:here
+        RM_WINDOWS='[{"id":21,"title":"edit - Main","tabs":["edit"]},{"id":22,"title":"zsh - Main","tabs":["zsh"]}]'
+        print -r -- 22 >"$RM_TMP/front"
+        _mux_rx_run() {
+          [[ "$1" == --timeout ]] && shift 2
+          print -r -- "$*" >>"$RM_TMP/local.log"
+          case "$*" in
+            "ls --json")
+              if [[ -e "$RM_TMP/opened" && -z "${WN_REMOTE_FRESH-}" ]]; then
+                print -r -- '{"sessions":[{"session_id":"session:local","label":"Main"},{"session_id":"session:fresh","label":"fresh-one"}]}'
+              else
+                print -r -- '{"sessions":[{"session_id":"session:local","label":"Main"}]}'
+              fi ;;
+            "client ls --json") print -r -- '{"clients":[{"client_id":"client:here","info":{"kind":"app","label":"MAC1"},"connection_state":"connected","principal":{"transport":"unix"},"session_ids":["session:local"]}]}' ;;
+            *client.window.new*) : >"$RM_TMP/opened" ;;
+          esac
+          return 0
+        }
+        _mux_rx_view() {
+          [[ "$1" == --timeout ]] && shift 2
+          if [[ "$1" == session:fresh ]]; then print -r -- '{"windows":[{"label":"zsh","layers":[{"blocks":[{}]}]}]}'
+          else print -r -- '{"windows":[{"label":"edit"}]}'; fi
+        }
+        _ql_rx_window_ids() { print -rl -- 21 22; [[ -e "$RM_TMP/opened" ]] && print -r -- 30; return 0; }
+        _ql_rx_front_window() { cat "$RM_TMP/front"; }
+        _ql_rx_focus_app_window() {
+          print -r -- "focus $1" >>"$RM_TMP/local.log"
+          [[ -n "${WN_STUCK-}" ]] || print -r -- "$1" >"$RM_TMP/front"
+        }
+        _ql_rx_window_title() { [[ "$1" == 30 ]] && print -r -- "${WN_TITLE-zsh ~ - Main (studio-shell)}"; return 0; }
+      }
+      win_cleanup() { unset REX_CLIENT WN_REMOTE_FRESH WN_STUCK WN_TITLE; }
+      BeforeEach 'win_setup'
+      AfterEach 'win_cleanup'
+
+      steps() { grep -E '^(focus |-C |kill )' "$RM_TMP/local.log"; }
+      selected() { grep -c 'session.select' "$RM_BOX/rex.log" 2>/dev/null || :; }
+      in_window() {
+        box_sessions '{"session_id":"session:cm","label":"Main (studio-shell)"}'
+        ql_rx_open_workspace_window '{"id":"studio","rex_ssh_host":"studio-shell"}'
+        print -r -- "status=$?"
+        steps
+        print -r -- "selects=$(selected)"
+      }
+
+      It 'opens it from a window of this machine, raises the new one, and drops its session'
+        When call in_window
+        The line 1 should equal "status=0"
+        The line 2 should equal "focus 21"
+        The line 3 should equal "-C client:here do client.window.new"
+        The line 4 should equal "focus 30"
+        The line 5 should equal "kill session:fresh"
+        The line 6 should equal "selects=1"
+      End
+
+      It 'finds the new window by its id when its session is on another box, and keeps that session'
+        WN_REMOTE_FRESH=1
+        RM_WINDOWS='[{"id":22,"title":"zsh - Main","tabs":["zsh"]}]'
+        When call in_window
+        The line 1 should equal "status=0"
+        The line 2 should equal "focus 22"
+        The line 3 should equal "-C client:here do client.window.new"
+        The line 4 should equal "focus 30"
+        The line 5 should equal "selects=1"
+        The stderr should include "not on this Mac's server; it was kept"
+      End
+
+      It 'registers the new window, by id, for Hammerspoon to close when its session ends'
+        registered() { in_window >/dev/null; ls "$RM_REG"; cat "$RM_REG/30"; }
+        When call registered
+        The line 1 should equal "30"
+        The line 2 should equal $'Main (studio-shell)\tstudio-shell'
+      End
+
+      It 'registers nothing when the session did not show in the new window'
+        WN_TITLE='zsh ~ - fresh-one'
+        unregistered() { in_window >/dev/null 2>&1; ls -A "$RM_REG" 2>/dev/null | wc -l | tr -d ' '; }
+        When call unregistered
+        The output should equal "0"
+      End
+
+      It 'selects nothing when the new window will not come to the front'
+        WN_STUCK=1
+        When call in_window
+        The line 1 should equal "status=$QL_RX_FAIL_SHOWN"
+        The output should not include "kill"
+        The output should include "selects=0"
+        The stderr should include "would not stay in front"
+      End
+
+      It 'keeps the new window'\''s session when the select did not show there'
+        WN_TITLE='zsh ~ - fresh-one'
+        When call in_window
+        The line 1 should equal "status=1"
+        The output should not include "kill"
+        The output should include "selects=1"
+        The stderr should include "did not show in the new window"
+      End
     End
   End
 
