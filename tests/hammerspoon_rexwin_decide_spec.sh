@@ -78,4 +78,37 @@ Describe 'rexwin decide'
     When call ended 'Proj'
     The output should equal 'nil'
   End
+
+  # successor <ordered> <focused> — the window id focused once window 1 closes.
+  successor() { lua "(d.successor($1, 1, $2) or {}).id"; }
+
+  It 'hands focus on from no window that is not focused'
+    When call successor '{{id = 2, standard = true}, {id = 1, standard = true}}' 2
+    The output should equal 'nil'
+  End
+
+  It 'hands focus on from the only window to none'
+    When call successor '{{id = 1, standard = true}}' 1
+    The output should equal 'nil'
+  End
+
+  It 'skips minimized and non-standard windows'
+    When call successor '{{id = 1, standard = true}, {id = 2, standard = true, minimized = true}, {id = 3, standard = false}, {id = 4, standard = true}}' 1
+    The output should equal '4'
+  End
+
+  It 'hands focus to the frontmost eligible window'
+    When call successor '{{id = 1, standard = true}, {id = 2, standard = true}, {id = 3, standard = true}}' 1
+    The output should equal '2'
+  End
+
+  It 'hands focus on past a closing window in the middle of the order'
+    When call successor '{{id = 2, standard = false}, {id = 1, standard = true}, {id = 3, standard = true}}' 1
+    The output should equal '3'
+  End
+
+  It 'hands focus to no window when the app has none'
+    When call successor '{}' 1
+    The output should equal 'nil'
+  End
 End

@@ -40,6 +40,7 @@ local watcher = nil
 local timer = nil
 local misses = {} -- window id -> consecutive checks without its session
 local closing = {} -- window id -> rexwin.closer state
+local heirs = {} -- window id -> id of the window to focus once it is gone
 local tasks = {} -- running `rex do` tasks, kept from the collector
 
 local function entries()
@@ -68,6 +69,7 @@ local function forget(e, why)
   os.remove(e.file)
   misses[e.id] = nil
   closing[e.id] = nil
+  heirs[e.id] = nil
   print(string.format("rexwin: %s window %d (%s)", why, e.id, e.label))
 end
 
@@ -117,10 +119,28 @@ end
 local function close(e, urgent)
   local w = hs.window.get(e.id)
   local main = w and w:application() and w:application():mainWindow()
+  if closing[e.id] == nil then
+    local ordered = {}
+    for _, o in ipairs(hs.window.orderedWindows()) do
+      local app = o:application()
+      if app and app:bundleID() == BUNDLE then
+        ordered[#ordered + 1] = { id = o:id(), standard = o:isStandard(), minimized = o:isMinimized() }
+      end
+    end
+    local focused = hs.window.focusedWindow()
+    local heir = decide.successor(ordered, e.id, focused and focused:id())
+    heirs[e.id] = heir and heir.id
+  end
   local action
   action, closing[e.id] = closer.step(closing[e.id], w ~= nil, main ~= nil and main:id() == e.id, urgent)
   if action == "closed" then
+    local heir = heirs[e.id] and hs.window.get(heirs[e.id])
     forget(e, "closed")
+    local front = hs.application.frontmostApplication()
+    -- Leave focus be once the user has moved to another app.
+    if heir and (hs.window.focusedWindow() == nil or (front and front:bundleID() == BUNDLE)) then
+      heir:focus()
+    end
   elseif action == "failed" then
     forget(e, "close failed")
   elseif action == "ax" then
@@ -144,6 +164,7 @@ local function tick()
   if #list == 0 then
     misses = {}
     closing = {}
+    heirs = {}
     stop()
     return
   end
@@ -207,6 +228,7 @@ function M.cleanup()
   stop()
   misses = {}
   closing = {}
+  heirs = {}
 end
 
 M._tick = tick

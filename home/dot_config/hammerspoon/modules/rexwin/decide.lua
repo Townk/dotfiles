@@ -66,4 +66,20 @@ function M.ended(entries, label)
   return found
 end
 
+-- successor(ordered, closingId, focusedId) -> the window to focus once the
+-- closing one is gone, or nil. ordered lists the app's windows front to
+-- back as {id =, standard =, minimized =}; only a focused closing window
+-- hands focus on, to the frontmost other standard, unminimized one.
+function M.successor(ordered, closingId, focusedId)
+  if focusedId ~= closingId then
+    return nil
+  end
+  for _, w in ipairs(ordered) do
+    if w.id ~= closingId and w.standard and not w.minimized then
+      return w
+    end
+  end
+  return nil
+end
+
 return M
