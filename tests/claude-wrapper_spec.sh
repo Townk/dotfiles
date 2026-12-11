@@ -140,4 +140,51 @@ Describe 'functions.d/claude.sh — claude_bg::eligible and claude()'
       The output should equal 'bg:-n x'
     End
   End
+
+  # A Rex pane restored after a server stop: its first prompt finds the
+  # record claude-bg-session left for its block and runs --restore, once.
+  Describe 'claude_bg::restore_once'
+    setup() {
+      D=$(mktemp -d)
+      printf '#!/bin/sh\nprintf "bg:%%s\\n" "$*"\n' >"$D/bgs"
+      chmod +x "$D/bgs"
+      mkdir -p "$D/restore"
+    }
+    cleanup() { rm -rf "$D"; }
+    BeforeEach setup
+    AfterEach cleanup
+    # first_prompt [VAR=val…] — register the hook as an interactive shell
+    # would, run the precmd hooks twice, and show what is left registered.
+    first_prompt() {
+      env -u CLAUDECODE -u TMUX REX_BLOCK='block:01a2' CLAUDE_BG_TTY=1 \
+        CBS_RESTORE_DIR="$D/restore" CLAUDE_BG_SESSION="$D/bgs" "$@" zsh -f -c '
+        source "'"$_src"'"; precmd_functions+=(claude_bg::restore_once)
+        local f; for f in $precmd_functions; $f; for f in $precmd_functions; $f
+        print -r -- "left:${precmd_functions[*]}"'
+    }
+    It 'runs claude-bg-session --restore when the pane has a record, and only once'
+      print -r -- 6ae11e7b >"$D/restore/block_01a2"
+      When call first_prompt
+      The output should equal 'bg:--restore
+left:'
+    End
+    It 'does nothing for a pane with no record'
+      When call first_prompt
+      The output should equal 'left:'
+    End
+    It 'does nothing inside a Claude session'
+      print -r -- 6ae11e7b >"$D/restore/block_01a2"
+      When call first_prompt CLAUDECODE=1
+      The output should equal 'left:'
+    End
+    It 'does nothing without a terminal'
+      print -r -- 6ae11e7b >"$D/restore/block_01a2"
+      When call first_prompt CLAUDE_BG_TTY=0
+      The output should equal 'left:'
+    End
+    It 'registers itself in an interactive shell'
+      When run command env REX_BLOCK=1 zsh -f -i -c 'source "'"$_src"'"; print -r -- ${precmd_functions[(I)claude_bg::restore_once]}'
+      The output should equal '1'
+    End
+  End
 End

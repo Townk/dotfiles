@@ -57,6 +57,32 @@ claude() {
   fi
 }
 
+# claude_bg::restore_once — a precmd hook that runs at the first prompt and
+# removes itself. A Rex server restart brings each pane back with the same block
+# id but a fresh shell (Rex does not replay the command), so the Claude session
+# a pane showed is gone from it. claude-bg-session leaves a record per pane
+# while it attaches and keeps it when the pane is killed; when this pane has
+# one, `claude-bg-session --restore` attaches the session again, or resumes it.
+# Costs one file test per new Rex shell. Seam: CBS_RESTORE_DIR (the record dir;
+# keep the default in step with claude-bg-session's cbs::restore_dir).
+claude_bg::restore_once() {
+  precmd_functions=(${precmd_functions:#claude_bg::restore_once})
+  [[ -n ${REX_BLOCK:-} && -z ${TMUX:-} && -z ${CLAUDECODE:-} ]] || return 0
+  if [[ -n ${CLAUDE_BG_TTY:-} ]]; then
+    [[ $CLAUDE_BG_TTY == 1 ]] || return 0
+  else
+    [[ -t 0 && -t 1 ]] || return 0
+  fi
+  local dir=${CBS_RESTORE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/claude-rex-restore}
+  [[ -f $dir/${REX_BLOCK//[^A-Za-z0-9._-]/_} ]] || return 0
+  "${CLAUDE_BG_SESSION:-$HOME/.local/libexec/claude-bg-session}" --restore
+  return 0
+}
+if [[ -o interactive && -n ${REX_BLOCK:-} ]]; then
+  typeset -ga precmd_functions
+  precmd_functions+=(claude_bg::restore_once)
+fi
+
 # `claude` was a plain command before; keep its completion if one is loaded.
 if (( $+functions[_claude] || $+_comps[claude] )) && (( $+functions[compdef] )); then
   compdef _claude claude

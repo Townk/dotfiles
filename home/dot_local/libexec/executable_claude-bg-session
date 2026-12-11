@@ -4,6 +4,10 @@
 # it when the attach ends.
 # claude-bg-session --attach ID — the same for a session already running in
 # the background: no start, only the attach and what follows it.
+# claude-bg-session --restore — in a Rex pane brought back by a server
+# restart: reopen the session the pane showed before (attach it, or resume it
+# once it stopped), from the record this script leaves per pane. rc 1 when the
+# pane has none. Run by the first prompt's hook in functions.d/claude.sh.
 #
 # Why a background session: it outlives its tab. Close the tab and the session
 # keeps going; the agents panel lists it and reopens it in a new tab
@@ -31,7 +35,8 @@
 #
 # Seams: CLAUDE_BIN (default: claude on PATH), REX_BIN (default: the rex the
 # mux shim finds), CBS_PGREP (default: pgrep), CBS_PS (default: ps), MUX_LIB
-# (the shim's directory).
+# (the shim's directory), CBS_RESTORE_DIR (the restore records),
+# CLAUDE_CONFIG_DIR (claude's own; its jobs/ maps an id to a session).
 # Sourcing the file defines the cbs:: functions and runs nothing.
 
 source "${MUX_LIB:-$HOME/.local/lib}/mux-bootstrap.zsh"
@@ -173,6 +178,91 @@ cbs::title_tab() {
     "$(_mux_rx_label_arg "$1")" >/dev/null 2>&1
 }
 
+# The restore record: one file per Rex pane, named after its block id and
+# holding the 8-hex id of the session the pane shows. Written before the
+# attach, deleted when the attach returns, KEPT when the pane is killed: a
+# server stop kills it, and the restored pane (same block id, a fresh shell:
+# Rex does not replay the command) finds the record at its first prompt
+# (functions.d/claude.sh) and runs --restore. A tab closed by hand never comes
+# back, so its record only waits for the 14-day prune.
+cbs::restore_dir() { print -r -- "${CBS_RESTORE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/claude-rex-restore}"; }
+cbs::restore_file() { print -r -- "$(cbs::restore_dir)/${REX_BLOCK//[^A-Za-z0-9._-]/_}"; }
+
+cbs::record() {
+  mux::in_rex || return 0
+  local dir; dir="$(cbs::restore_dir)"
+  mkdir -p -- "$dir" 2>/dev/null && print -r -- "$1" >"$(cbs::restore_file)" 2>/dev/null
+  return 0
+}
+
+cbs::forget() {
+  [[ -n "${REX_BLOCK:-}" ]] || return 0
+  rm -f -- "$(cbs::restore_file)"
+}
+
+# cbs::reopen_how <id> — "attach <id>" when `claude agents --json` lists it
+# with a live pid, else "resume <session uuid>" from its jobs state.json; rc 1
+# when neither. rc 2 when the list cannot be read: resuming a session that is
+# in fact running would start a copy of it, so that is not guessed.
+cbs::reopen_how() {
+  emulate -L zsh
+  local listing
+  listing="$("$claude" agents --json 2>/dev/null)" || return 2
+  print -r -- "$listing" | python3 -I -c '
+import json, os, sys
+short, jobs = sys.argv[1], sys.argv[2]
+try:
+    agents = json.load(sys.stdin)
+except ValueError:
+    sys.exit(2)
+for a in agents if isinstance(agents, list) else []:
+    if isinstance(a, dict) and a.get("id") == short and a.get("pid"):
+        print("attach", short)
+        sys.exit(0)
+try:
+    with open(os.path.join(jobs, short, "state.json")) as f:
+        state = json.load(f)
+except (OSError, ValueError):
+    sys.exit(1)
+sid = state.get("resumeSessionId") or state.get("sessionId")
+if not isinstance(sid, str) or not sid:
+    sys.exit(1)
+print("resume", sid)
+' "$1" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/jobs"
+}
+
+# cbs::restore — this pane's record, consumed: attach the session again, or
+# resume it once it stopped. Records older than 14 days are pruned first.
+cbs::restore() {
+  emulate -L zsh
+  setopt extended_glob
+  local dir file id how
+  dir="$(cbs::restore_dir)"
+  rm -f -- "$dir"/*(N.m+14)
+  [[ -n "${REX_BLOCK:-}" ]] || return 1
+  file="$(cbs::restore_file)"
+  [[ -f "$file" ]] || return 1
+  id="$(<"$file")"
+  rm -f -- "$file"
+  [[ "$id" == [0-9a-f](#c8) ]] || return 1
+  how="$(cbs::reopen_how "$id")"
+  case $? in
+    0) ;;
+    2)
+      print -u2 "claude-bg-session: cannot list the running sessions; \`claude attach $id\` (or the agents panel) reopens this pane's session"
+      return 1 ;;
+    *)
+      print -u2 "claude-bg-session: this pane's session $id can no longer be reopened"
+      return 1 ;;
+  esac
+  print -u2 "claude-bg-session: restoring this pane's Claude session ($id)…"
+  case "$how" in
+    "attach "*) main --attach "${how#attach }" ;;
+    "resume "*) main --resume "${how#resume }" ;;
+    *) return 1 ;;
+  esac
+}
+
 cbs::_stop_watcher() {
   [[ -n "$CBS_WATCHER" ]] || return 0
   kill "$CBS_WATCHER" 2>/dev/null
@@ -180,7 +270,8 @@ cbs::_stop_watcher() {
   CBS_WATCHER=""
 }
 
-# The tab went away: the session stays. Nothing is stopped or closed.
+# The tab went away: the session stays. Nothing is stopped or closed, and the
+# restore record stays: a server stop goes this way too.
 cbs::_on_hangup() {
   cbs::_stop_watcher
   [[ -z "$CBS_SEEN_FILE" ]] || rm -f -- "$CBS_SEEN_FILE"
@@ -196,6 +287,10 @@ main() {
   fi
 
   local out id name
+  if [[ "$1" == --restore ]]; then
+    cbs::restore
+    return
+  fi
   if [[ "$1" == --attach ]]; then
     if (( $# != 2 )) || [[ -z "$2" ]]; then
       print -u2 "usage: claude-bg-session --attach ID"
@@ -225,10 +320,13 @@ main() {
     CBS_WATCHER=$!
   fi
   # A child, not exec: how the attach returned decides what happens next.
+  cbs::record "$id"
   "$claude" attach "$id"
   local -i rc=$?
   cbs::_stop_watcher
   trap - HUP TERM
+  # The attach returned, so the pane was not killed: nothing to restore.
+  cbs::forget
 
   local seen=0
   if [[ -n "$CBS_SEEN_FILE" ]]; then

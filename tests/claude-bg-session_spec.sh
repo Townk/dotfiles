@@ -25,7 +25,8 @@ Describe 'claude-bg-session'
       printf '%s\n' '  --bg) [ "${STUB_BG_RC:-0}" = 0 ] || exit "$STUB_BG_RC"'
       printf '%s\n' '        [ "${STUB_BG_OUT:-}" != noid ] || { echo "something new happened"; exit 0; }'
       printf '%s\n' '        printf "Starting background service…\nbackgrounded · 6ae11e7b (idle — send a prompt to start)\n"; exit 0 ;;'
-      printf '%s\n' '  attach) echo "$PPID" >"$S/root.pid"; [ "${STUB_ATTACH:-}" != hup ] || kill -HUP "$PPID"'
+      printf '%s\n' '  agents) [ "${STUB_LIST_RC:-0}" = 0 ] || exit "$STUB_LIST_RC"; cat "$S/agents.json" 2>/dev/null || echo "[]"; exit 0 ;;'
+      printf '%s\n' '  attach) cat "$CBS_RESTORE_DIR/blk-1" >"$S/marked" 2>/dev/null; echo "$PPID" >"$S/root.pid"; [ "${STUB_ATTACH:-}" != hup ] || kill -HUP "$PPID"'
       printf '%s\n' '          [ "${STUB_ATTACH:-}" != agents ] || read -r _ <"$S/esc.fifo"; exit "${STUB_ATTACH_RC:-0}" ;;'
       printf '%s\n' 'esac' 'exit "${STUB_FG_RC:-0}"'
     } >"$S/claude"
@@ -52,7 +53,9 @@ Describe 'claude-bg-session'
     chmod +x "$S/claude" "$S/rex" "$S/pgrep" "$S/ps"
     export CLAUDE_BIN="$S/claude" REX_BIN="$S/rex" CBS_PGREP="$S/pgrep" CBS_PS="$S/ps"
     export MUX_LIB="$SHELLSPEC_PROJECT_ROOT/home/dot_local/lib" REX_BLOCK=blk-1
-    unset REX_SESSION TMUX MUX_BACKEND MUX_REX_BIN STUB_BG_RC STUB_BG_OUT STUB_ATTACH STUB_ATTACH_RC STUB_FG_RC STUB_AGENTS
+    unset REX_SESSION TMUX MUX_BACKEND MUX_REX_BIN STUB_BG_RC STUB_BG_OUT STUB_ATTACH STUB_ATTACH_RC STUB_FG_RC STUB_AGENTS STUB_LIST_RC
+    # Restore records (one file per pane) and claude's jobs dir live here.
+    export CBS_RESTORE_DIR="$S/restore" CLAUDE_CONFIG_DIR="$S/chome"
     # The script's "agent view seen" marker lands here; examples check it goes.
     mkdir -p "$S/tmp"
     export TMPDIR="$S/tmp"
@@ -185,6 +188,117 @@ claude-bg-session: background start failed; running claude in the foreground"
       The output should equal "claude --bg -n foo
 claude attach 6ae11e7b"
       The error should equal "$STARTING"
+    End
+  End
+
+  # The restore record: which session this pane shows, kept only while the
+  # attach runs, and left behind when the pane is killed (server stop), so the
+  # restored pane's first prompt can bring the session back.
+  Describe 'restore record'
+    It 'records the session for the pane during the attach, and forgets it when the attach returns'
+      run_main() { zsh -f "$CBS" -n foo 2>/dev/null; cat "$S/marked"; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "6ae11e7b"
+    End
+
+    It 'keeps the record when the pane is killed (SIGHUP), as a server stop does'
+      export STUB_ATTACH=hup
+      run_main() { zsh -f "$CBS" -n foo 2>/dev/null; cat "$S/restore/blk-1"; }
+      When call run_main
+      The output should equal "6ae11e7b"
+    End
+
+    It 'forgets the record when the session is left from the terminal'
+      mkfifo "$S/esc.fifo"
+      export STUB_ATTACH=agents STUB_AGENTS=1
+      run_main() { zsh -f "$CBS" --attach abcdef12; cat "$S/marked"; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "abcdef12"
+    End
+
+    It 'records nothing outside Rex (inside tmux)'
+      export TMUX=/tmp/x,1,0
+      run_main() { zsh -f "$CBS" -n foo 2>/dev/null; command ls -A "$S/restore" 2>/dev/null; cat "$S/marked" 2>/dev/null; echo end; }
+      When call run_main
+      The output should equal "end"
+    End
+
+    It 'names the file after the block id made safe for a file name'
+      export REX_BLOCK='block:01a2/x' STUB_ATTACH=hup
+      run_main() { zsh -f "$CBS" -n foo 2>/dev/null; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "block_01a2_x"
+    End
+  End
+
+  Describe 'main --restore'
+    record() { mkdir -p "$S/restore"; print -r -- "$1" >"$S/restore/blk-1"; }
+    job() { mkdir -p "$S/chome/jobs/$1"; print -r -- "$2" >"$S/chome/jobs/$1/state.json"; }
+
+    It 'attaches the recorded session when it is still running, consuming the record'
+      record 6ae11e7b
+      printf '%s\n' '[{"id":"6ae11e7b","sessionId":"6ae11e7b-1111","pid":42,"kind":"background"}]' >"$S/agents.json"
+      run_main() { zsh -f "$CBS" --restore; echo "rc $?"; calls; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "rc 0
+claude agents --json
+claude attach 6ae11e7b"
+      The error should include "restoring"
+    End
+
+    It 'resumes the recorded session by its session id when it is no longer running'
+      record 6ae11e7b
+      printf '%s\n' '[{"id":"0000aaaa","sessionId":"x","pid":42}]' >"$S/agents.json"
+      job 6ae11e7b '{"sessionId":"6ae11e7b-1111","resumeSessionId":"6ae11e7b-2222"}'
+      run_main() { zsh -f "$CBS" --restore; echo "rc $?"; calls; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "rc 0
+claude agents --json
+claude --bg --resume 6ae11e7b-2222
+claude attach 6ae11e7b"
+      The error should include "restoring"
+    End
+
+    It 'does nothing when this pane has no record'
+      run_main() { zsh -f "$CBS" --restore; echo "rc $?"; calls || :; }
+      When call run_main
+      The output should equal "rc 1"
+    End
+
+    It 'refuses, rather than risk a copy, when the running sessions cannot be listed'
+      record 6ae11e7b
+      export STUB_LIST_RC=1
+      run_main() { zsh -f "$CBS" --restore; echo "rc $?"; calls; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "rc 1
+claude agents --json"
+      The error should include "claude attach 6ae11e7b"
+    End
+
+    It 'says so when the session is neither running nor resumable'
+      record 6ae11e7b
+      run_main() { zsh -f "$CBS" --restore; echo "rc $?"; calls; }
+      When call run_main
+      The output should equal "rc 1
+claude agents --json"
+      The error should include "6ae11e7b"
+    End
+
+    It 'ignores a record that does not hold a session id'
+      record 'rm -rf /'
+      run_main() { zsh -f "$CBS" --restore; echo "rc $?"; calls || :; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "rc 1"
+    End
+
+    It 'prunes records older than 14 days left by panes that are gone'
+      mkdir -p "$S/restore"
+      print -r -- 0000aaaa >"$S/restore/old-pane"
+      print -r -- 0000bbbb >"$S/restore/new-pane"
+      touch -t 202001010000 "$S/restore/old-pane"
+      run_main() { zsh -f "$CBS" --restore; command ls -A "$S/restore"; }
+      When call run_main
+      The output should equal "new-pane"
     End
   End
 
