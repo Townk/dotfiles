@@ -5,7 +5,8 @@
 # chezmoi-system custom theme, and `env.CLAUDE_CODE_PLUGIN_DIRS`, which loads
 # our mods (~/.claude/mods/*, also chezmoi-managed) into every session, the
 # desktop app's included: login-env, and agents-bridge, which feeds the Rex
-# agents panel. Claude keeps everything else it last wrote.
+# agents panel. It also owns one PreToolUse hook, block-wait-loops.sh (refuses an
+# unbounded background until/sleep poller). Claude keeps everything else it last wrote.
 #
 # `theme` must be FORCED (not seed-if-absent): the key already exists on disk as
 # "auto", so a seed would never take effect. To switch themes, edit
@@ -39,7 +40,10 @@ trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
 [ -s "$tmp" ] || printf '{}' > "$tmp"
 merged="$(jq '.theme = "custom:chezmoi-system"
-  | .env.CLAUDE_CODE_PLUGIN_DIRS = "~/.claude/mods/login-env:~/.claude/mods/agents-bridge"' "$tmp")"
+  | .env.CLAUDE_CODE_PLUGIN_DIRS = "~/.claude/mods/login-env:~/.claude/mods/agents-bridge"
+  | .hooks.PreToolUse = ((.hooks.PreToolUse // [])
+      | map(select(([.hooks[]?.command] | index("~/.claude/hooks/block-wait-loops.sh")) | not))
+      + [{"matcher": "Bash", "hooks": [{"type": "command", "command": "~/.claude/hooks/block-wait-loops.sh", "timeout": 10}]}])' "$tmp")"
 if jq -e --argjson m "$merged" '. == $m' "$tmp" >/dev/null 2>&1; then
   cat "$tmp"
 else
