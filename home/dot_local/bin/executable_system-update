@@ -100,6 +100,17 @@ run_step() {
   fi
 }
 
+# chezmoi_apply [args...]
+# `chezmoi apply` without its HTTP progress bar. chezmoi 2.75.0 draws that bar
+# (for the gitHubLatestRelease lookup in .chezmoiexternal.toml.tmpl) as a
+# full-screen TUI that exits without restoring the terminal: the tty is left
+# raw (-opost -icanon) with the cursor hidden, so every later line of this run
+# staircased — each "\n" moved down without returning to column 0. This run
+# narrates its own steps, so the bar adds nothing worth that risk.
+chezmoi_apply() {
+  chezmoi apply --progress=false "$@"
+}
+
 # _sudo_has_askpass
 # Whether sudo has a helper to ask through, which decides whether the password
 # below is typed at this terminal or answered in the float.
@@ -581,7 +592,7 @@ if [[ -n "$chezmoi_repo" && "$running_under_chezmoi" -eq 0 ]]; then
     _apply_handoff=$(mktemp)
     print -r -- pending >"$_apply_handoff"
     _apply_ok=1
-    SYSTEM_UPDATE_HANDOFF_FILE="$_apply_handoff" chezmoi apply || {
+    SYSTEM_UPDATE_HANDOFF_FILE="$_apply_handoff" chezmoi_apply || {
       _apply_ok=0
       log_warn "chezmoi apply failed after pull (continuing)"
     }
@@ -708,7 +719,7 @@ if ! command -v brew >/dev/null 2>&1; then
   fi
   if [[ -n "$chezmoi_repo" && "$running_under_chezmoi" -eq 0 ]]; then
     print -P -- "\n🏠 Final chezmoi convergence pass...\n"
-    chezmoi apply || log_warn "final chezmoi apply had failures"
+    chezmoi_apply || log_warn "final chezmoi apply had failures"
   fi
   refresh_chezmoi_drift_stamp
   finalize_session
@@ -881,7 +892,7 @@ fi
 # terminal, surfaces those prompts inside the update run itself.
 if [[ -n "$chezmoi_repo" && "$running_under_chezmoi" -eq 0 ]]; then
   print -P -- "\n🏠 Final chezmoi convergence pass...\n"
-  chezmoi apply || log_warn "final chezmoi apply had failures"
+  chezmoi_apply || log_warn "final chezmoi apply had failures"
 fi
 
 refresh_chezmoi_drift_stamp

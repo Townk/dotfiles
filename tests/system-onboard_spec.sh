@@ -1046,7 +1046,7 @@ Describe 'system-onboard: converge_remote priming (fresh target)'
       sec::map_get() { print -r -- "" }
       rexec() {
         print -r -- "ARGV: $*" >>"$WORK/rexec.log"
-        if [[ "$*" == *"chezmoi apply --force"* && "$*" != *"conf.d"* ]]; then
+        if [[ "$*" == *"chezmoi apply --progress=false --force"* && "$*" != *"conf.d"* ]]; then
           local t; IFS= read -r t; print -r -- "APPLY-STDIN: $t" >>"$WORK/rexec.log"
         fi
         return 0
@@ -1087,7 +1087,7 @@ Describe 'system-onboard: converge_remote priming (fresh target)'
       sec::map_get() { print -r -- "" }
       rexec() { print -r -- "REXEC: $*" >>"$WORK/rexec.log"; return 0 }
       converge_remote >/dev/null 2>&1
-      grep -c "mkdir -p ~/.config/mise/conf.d && chezmoi apply --force ~/.config/mise/conf.d/headless-linux.toml" "$WORK/rexec.log"
+      grep -c "mkdir -p ~/.config/mise/conf.d && chezmoi apply --progress=false --force ~/.config/mise/conf.d/headless-linux.toml" "$WORK/rexec.log"
     ' _
     The output should equal 1
   End

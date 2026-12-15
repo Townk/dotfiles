@@ -971,7 +971,7 @@ converge_remote() {
     log_info "ensuring decrypt toolchain (sops, age) on $ALIAS …"
     # A targeted apply never creates parent directories; on a fresh box the
     # conf.d dir does not exist yet, so create it first.
-    rexec "mkdir -p ~/.config/mise/conf.d && chezmoi apply --force ~/.config/mise/conf.d/headless-linux.toml" ||
+    rexec "mkdir -p ~/.config/mise/conf.d && chezmoi apply --progress=false --force ~/.config/mise/conf.d/headless-linux.toml" ||
       log_warn "could not pre-apply mise toolbox config on $ALIAS"
     # sops/age come from GitHub releases, and the box has no token yet — its
     # fragment needs sops to render. Lend this operator's own MISE_GITHUB_TOKEN
@@ -995,10 +995,10 @@ converge_remote() {
     # anonymously, since the only token on the box sits inside the file being
     # decrypted. Lend the operator token over stdin for the apply as well.
     print -r -- "$MISE_GITHUB_TOKEN" |
-      rexec "${pre}IFS= read -r t; MISE_GITHUB_TOKEN=\"\$t\" chezmoi apply --force" ||
+      rexec "${pre}IFS= read -r t; MISE_GITHUB_TOKEN=\"\$t\" chezmoi apply --progress=false --force" ||
       die "remote chezmoi apply failed on $ALIAS"
   else
-    rexec "${pre}chezmoi apply --force" ||
+    rexec "${pre}chezmoi apply --progress=false --force" ||
       die "remote chezmoi apply failed on $ALIAS"
   fi
 
@@ -1174,9 +1174,9 @@ converge_local() {
   fi
   log_info "applying on this machine …"
   if ((SECRETS_REBUILT)); then
-    CHEZMOI_REFRESH_SECRETS=1 chezmoi apply || die "chezmoi apply failed"
+    CHEZMOI_REFRESH_SECRETS=1 chezmoi apply --progress=false || die "chezmoi apply failed"
   else
-    chezmoi apply || die "chezmoi apply failed"
+    chezmoi apply --progress=false || die "chezmoi apply failed"
   fi
   if [[ -r "$HOME/.config/zsh/secrets.d/$SLOT.sh" ]]; then
     log_ok "secret fragment materialized at ~/.config/zsh/secrets.d/$SLOT.sh"
